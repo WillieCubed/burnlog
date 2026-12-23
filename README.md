@@ -64,26 +64,20 @@ Every session record runs through the same deterministic order:
 
 ## Tool-call and CI-waste drill-down
 
-`analyze_tools.py` measures direct spend, wall-clock execution time, call counts, and output size by tool category (`ci_polling`, `ci_log_reading`, `build_and_test`, `sleep_wait`, `git_and_pr`, `file_read_search`, `file_edit_write`, `subagent_and_skill`, `mcp_tools`, `images_and_screenshots`, `other_shell`, and `no_tool_turn`):
+`bin/token-cost tools` measures direct spend, wall-clock execution time, call counts, and output size by tool category (`ci_polling`, `ci_log_reading`, `build_and_test`, `sleep_wait`, `git_and_pr`, `file_read_search`, `file_edit_write`, `subagent_and_skill`, `mcp_tools`, `images_and_screenshots`, `other_shell`, and `no_tool_turn`):
 
 ```sh
-python3 analyze_tools.py \
-  --ccusage ~/.cache/token-cost/reports/desktop-ccusage.json \
-  --meta ~/.cache/token-cost/reports/desktop-meta.json \
-  --manifest ~/.config/token-cost/projects.toml \
-  --min-cost 25 \
-  --max-sessions 400
+bin/token-cost tools --min-cost 25 --max-sessions 400 --format json
 ```
 
 Direct turn cost captures calls that invoke CI polling or log reads, while output megabytes highlight context bloat that raises cache-read cost on later turns.
 
 ## Active wall-clock hours
 
-`collect_hours.py` extracts ISO-8601 UTC timestamps via byte regex (skipping `json.loads`) into 1-minute epoch bins across Claude Code (including subagents), Codex (`.jsonl` and `.jsonl.zst`), GitHub Copilot, Gemini CLI, and OpenCode. Pipe it over SSH to collect another machine without installing dependencies:
+`bin/token-cost hours` runs the standalone `src/token_cost/remote/collect_hours.py` script across every configured local and SSH host, extracts ISO-8601 UTC timestamps via byte regex (skipping `json.loads`) into 1-minute epoch bins across Claude Code (including subagents), Codex (`.jsonl` and `.jsonl.zst`), GitHub Copilot, Gemini CLI, and OpenCode, and unions them across devices:
 
 ```sh
-python3 collect_hours.py > desktop-hours.json
-ssh laptop 'python3 -' < collect_hours.py > laptop-hours.json
+bin/token-cost hours --format json
 ```
 
 Unioning the 1-minute bins across machines gives wall-clock active hours without double-counting parallel subagents, concurrent sessions, or overlapping work across devices.
