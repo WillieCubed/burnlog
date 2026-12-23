@@ -3,8 +3,8 @@ import os
 import tempfile
 import unittest
 
-from token_cost.common import active_seconds_merged
-from token_cost.tools import classify_bash, classify_codex_tool, scan_claude_session
+from burnlog.common import active_seconds_merged
+from burnlog.tools import classify_bash, classify_codex_tool, scan_claude_session
 
 
 class ToolsTests(unittest.TestCase):

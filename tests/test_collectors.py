@@ -8,7 +8,7 @@ ROOT = os.path.dirname(os.path.dirname(__file__))
 
 
 def _load_remote(name):
-    path = os.path.join(ROOT, "src", "token_cost", "remote", f"{name}.py")
+    path = os.path.join(ROOT, "src", "burnlog", "remote", f"{name}.py")
     spec = importlib.util.spec_from_file_location(f"remote_{name}", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

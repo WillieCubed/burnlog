@@ -25,11 +25,16 @@ COST_WEIGHTS = {
 
 
 def default_config_dir():
-    return os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")), "token-cost")
+    xdg = os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))
+    primary = os.path.join(xdg, "burnlog")
+    legacy = os.path.join(xdg, "token-cost")
+    if not os.path.exists(primary) and os.path.exists(legacy):
+        return legacy
+    return primary
 
 
 def default_cache_dir():
-    return os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache")), "token-cost", "reports")
+    return os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache")), "burnlog", "reports")
 
 
 def default_manifest_path():

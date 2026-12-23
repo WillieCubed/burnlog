@@ -1,7 +1,7 @@
 import os
 import unittest
 
-from token_cost.manifest import Manifest
+from burnlog.manifest import Manifest
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
 EXAMPLE_MANIFEST = os.path.join(ROOT, "projects.example.toml")

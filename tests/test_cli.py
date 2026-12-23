@@ -5,8 +5,8 @@ import sys
 import tempfile
 import unittest
 
-from token_cost.common import parse_duration_seconds
-from token_cost.setup import discover_repos_for_init, render_toml_manifest
+from burnlog.common import parse_duration_seconds
+from burnlog.setup import discover_repos_for_init, render_toml_manifest
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
 EXAMPLE_MANIFEST = os.path.join(ROOT, "projects.example.toml")
@@ -17,7 +17,7 @@ class CliTests(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = os.path.join(ROOT, "src")
         return subprocess.run(
-            [sys.executable, "-m", "token_cost", *args],
+            [sys.executable, "-m", "burnlog", *args],
             capture_output=True,
             text=True,
             env=env,
