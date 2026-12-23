@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0 - 2026-12-22
+
+- Added unified `token-cost` CLI (`cli.py` and `bin/token-cost`) with `pyproject.toml` packaging for zero-dependency installation via `uv tool install .` or `pipx install .`.
+- Added `init` to auto-generate starter `projects.toml` and `devices.toml` from local repositories and git remotes.
+- Added `group` to interactively assign top `unmapped` paths by USD cost descending, with `--dry-run` preview.
+- Added `doctor` to check runtimes, configs, SSH connectivity, cache freshness, and Claude/Gemini auto-delete retention settings.
+- Added `top` to list the most expensive sessions with their opening prompt or title.
+- Added `hours` to orchestrate `collect_hours.py` across local and SSH devices and report unioned wall-clock active hours and USD/hour.
+- Added `tools` and `--format json` output on `analyze_tools.py`.
+- Added `--max-age` cache staleness checks and cache-age headers on `report`.
+- Added `SKILL.md` for agent-friendly discovery.
+
 ## 0.1.0 - 2026-12-22
 
 Initial public release:
