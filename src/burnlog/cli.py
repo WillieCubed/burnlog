@@ -1,4 +1,4 @@
-"""Unified argparse CLI entrypoint for token-cost."""
+"""Unified argparse CLI entrypoint for burnlog."""
 
 import argparse
 import json
@@ -76,8 +76,8 @@ def _cmd_tools(args):
 
 def build_parser():
     cfg_dir = default_config_dir()
-    ap = argparse.ArgumentParser(prog="token-cost", description="Multi-device coding-agent token cost and waste analysis.")
-    ap.add_argument("--version", action="version", version=f"token-cost {__version__}")
+    ap = argparse.ArgumentParser(prog="burnlog", description="Multi-device coding-agent token cost and waste analysis.")
+    ap.add_argument("--version", action="version", version=f"burnlog {__version__}")
     ap.add_argument("--manifest", default=os.path.join(cfg_dir, "projects.toml"))
     ap.add_argument("--devices", default=os.path.join(cfg_dir, "devices.toml"))
     sub = ap.add_subparsers(dest="command", required=True)

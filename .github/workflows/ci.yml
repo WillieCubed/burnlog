@@ -50,4 +50,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Run shellcheck
-        run: shellcheck run.sh bin/token-cost
+        run: shellcheck run.sh bin/burnlog

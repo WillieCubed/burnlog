@@ -3,8 +3,8 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "token-cost"
-version = "0.2.0"
+name = "burnlog"
+version = "0.3.0"
 description = "Aggregate coding-agent token usage and API-equivalent cost across devices by org, product, and repo."
 readme = "README.md"
 license = { text = "MIT" }
@@ -12,10 +12,10 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
-token-cost = "token_cost.cli:main"
+burnlog = "burnlog.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-token_cost = ["remote/*.py"]
+burnlog = ["remote/*.py"]

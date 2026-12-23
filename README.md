@@ -1,8 +1,8 @@
-# token-cost
+# burnlog
 
 Aggregate local AI coding-agent token usage and API-equivalent USD cost across multiple devices, grouped by organization, product, and repository.
 
-`ccusage` parses local agent logs and prices tokens, but it drops project paths on non-Claude sources and collapses multi-repo umbrella sessions into one row. `token-cost` keeps `ccusage` as the token-and-cost source of truth, joins each session to its real workspace across Claude Code, Codex, Antigravity, Gemini CLI, GitHub Copilot, and OpenCode, splits umbrella sessions per turn using tool-call paths, deduplicates sessions across machines, and reconciles every dollar back to `ccusage`.
+`ccusage` parses local agent logs and prices tokens, but it drops project paths on non-Claude sources and collapses multi-repo umbrella sessions into one row. `burnlog` keeps `ccusage` as the token-and-cost source of truth, joins each session to its real workspace across Claude Code, Codex, Antigravity, Gemini CLI, GitHub Copilot, and OpenCode, splits umbrella sessions per turn using tool-call paths, deduplicates sessions across machines, and reconciles every dollar back to `ccusage`.
 
 ## Requirements
 
@@ -13,30 +13,30 @@ Aggregate local AI coding-agent token usage and API-equivalent USD cost across m
 
 ## Quick start
 
-Install locally (optional) with `uv tool install .` or `pipx install .`, or invoke `bin/token-cost` directly.
+Install locally (optional) with `uv tool install .` or `pipx install .`, or invoke `bin/burnlog` directly.
 
 Bootstrap starter configs from your existing repositories:
 
 ```sh
-bin/token-cost init --root ~/Projects
-bin/token-cost doctor
-bin/token-cost report --refresh --level product --min-cost 10
+bin/burnlog init --root ~/Projects
+bin/burnlog doctor
+bin/burnlog report --refresh --level product --min-cost 10
 ```
 
-You can also copy `projects.example.toml` and `devices.example.toml` into `~/.config/token-cost/` (or `$XDG_CONFIG_HOME/token-cost/`) manually.
+You can also copy `projects.example.toml` and `devices.example.toml` into `~/.config/burnlog/` (or `$XDG_CONFIG_HOME/burnlog/`) manually.
 
-Subsequent runs reuse cached per-device JSON reports under `~/.cache/token-cost/reports/` (or `cache_dir` in `devices.toml` / `TOKEN_COST_CACHE`), printing cache ages in table mode:
+Subsequent runs reuse cached per-device JSON reports under `~/.cache/burnlog/reports/` (or `cache_dir` in `devices.toml` / `BURNLOG_CACHE`), printing cache ages in table mode:
 
 ```sh
-bin/token-cost report --level repo --min-cost 25
-bin/token-cost report --max-age 6h --level org
-bin/token-cost report --since 2026-11-01 --until 2026-11-30 --level org
-bin/token-cost report --device laptop --agent claude --level product
-bin/token-cost report --format csv --level repo > report.csv
-bin/token-cost report --format json --level repo > report.json
+bin/burnlog report --level repo --min-cost 25
+bin/burnlog report --max-age 6h --level org
+bin/burnlog report --since 2026-11-01 --until 2026-11-30 --level org
+bin/burnlog report --device laptop --agent claude --level product
+bin/burnlog report --format csv --level repo > report.csv
+bin/burnlog report --format json --level repo > report.json
 ```
 
-`./run.sh` remains as a thin wrapper for `bin/token-cost report`.
+`./run.sh` remains as a thin wrapper for `bin/burnlog report`.
 
 ## Subcommands
 
@@ -64,20 +64,20 @@ Every session record runs through the same deterministic order:
 
 ## Tool-call and CI-waste drill-down
 
-`bin/token-cost tools` measures direct spend, wall-clock execution time, call counts, and output size by tool category (`ci_polling`, `ci_log_reading`, `build_and_test`, `sleep_wait`, `git_and_pr`, `file_read_search`, `file_edit_write`, `subagent_and_skill`, `mcp_tools`, `images_and_screenshots`, `other_shell`, and `no_tool_turn`):
+`bin/burnlog tools` measures direct spend, wall-clock execution time, call counts, and output size by tool category (`ci_polling`, `ci_log_reading`, `build_and_test`, `sleep_wait`, `git_and_pr`, `file_read_search`, `file_edit_write`, `subagent_and_skill`, `mcp_tools`, `images_and_screenshots`, `other_shell`, and `no_tool_turn`):
 
 ```sh
-bin/token-cost tools --min-cost 25 --max-sessions 400 --format json
+bin/burnlog tools --min-cost 25 --max-sessions 400 --format json
 ```
 
 Direct turn cost captures calls that invoke CI polling or log reads, while output megabytes highlight context bloat that raises cache-read cost on later turns.
 
 ## Active wall-clock hours
 
-`bin/token-cost hours` runs the standalone `src/token_cost/remote/collect_hours.py` script across every configured local and SSH host, extracts ISO-8601 UTC timestamps via byte regex (skipping `json.loads`) into 1-minute epoch bins across Claude Code (including subagents), Codex (`.jsonl` and `.jsonl.zst`), GitHub Copilot, Gemini CLI, and OpenCode, and unions them across devices:
+`bin/burnlog hours` runs the standalone `src/burnlog/remote/collect_hours.py` script across every configured local and SSH host, extracts ISO-8601 UTC timestamps via byte regex (skipping `json.loads`) into 1-minute epoch bins across Claude Code (including subagents), Codex (`.jsonl` and `.jsonl.zst`), GitHub Copilot, Gemini CLI, and OpenCode, and unions them across devices:
 
 ```sh
-bin/token-cost hours --format json
+bin/burnlog hours --format json
 ```
 
 Unioning the 1-minute bins across machines gives wall-clock active hours without double-counting parallel subagents, concurrent sessions, or overlapping work across devices.
