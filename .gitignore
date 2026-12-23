@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+projects.toml
+devices.toml
+*.local.toml
+reports/
+*.csv
+*.json
+!projects.example.toml
+!devices.example.toml
