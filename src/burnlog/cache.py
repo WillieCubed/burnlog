@@ -19,7 +19,12 @@ DEFAULT_CCUSAGE_CMD = ["npx", "-y", "ccusage@latest", "session", "--json", "--by
 def load_devices_config(devices_path):
     with open(devices_path, "rb") as handle:
         cfg = tomllib.load(handle)
-    cache_dir = os.environ.get("TOKEN_COST_CACHE") or cfg.get("cache_dir") or default_cache_dir()
+    cache_dir = (
+        os.environ.get("BURNLOG_CACHE")
+        or os.environ.get("TOKEN_COST_CACHE")
+        or cfg.get("cache_dir")
+        or default_cache_dir()
+    )
     return os.path.expanduser(cache_dir), cfg.get("devices") or []
 
 
@@ -46,7 +51,7 @@ def load_device_bundle(cc_path, meta_path, device_label):
 def _run_ccusage(device, out_path):
     name = device["name"]
     cc_cmd = device.get("ccusage_cmd") or DEFAULT_CCUSAGE_CMD
-    print(f"[token-cost] Collecting ccusage from {name}...", file=sys.stderr, flush=True)
+    print(f"[burnlog] Collecting ccusage from {name}...", file=sys.stderr, flush=True)
     with open(out_path, "wb") as out_f:
         if device.get("local"):
             subprocess.run(cc_cmd, stdout=out_f, check=True)
@@ -62,15 +67,15 @@ def _run_ccusage(device, out_path):
 def _run_meta(device, out_path, meta_cfg_json):
     name = device["name"]
     script_path = os.path.join(REMOTE_DIR, "collect_meta.py")
-    print(f"[token-cost] Collecting metadata from {name}...", file=sys.stderr, flush=True)
+    print(f"[burnlog] Collecting metadata from {name}...", file=sys.stderr, flush=True)
     with open(out_path, "wb") as out_f:
         if device.get("local"):
             env = dict(os.environ)
-            env["TOKEN_COST_META_CONFIG_JSON"] = meta_cfg_json
+            env["BURNLOG_META_CONFIG_JSON"] = meta_cfg_json
             subprocess.run([sys.executable, script_path], stdout=out_f, env=env, check=True)
         else:
             b64_cfg = base64.b64encode(meta_cfg_json.encode("utf-8")).decode("ascii")
-            remote_cmd = f"TOKEN_COST_META_CONFIG_JSON=\"$(printf '%s' '{b64_cfg}' | base64 -d)\" python3 -"
+            remote_cmd = f"BURNLOG_META_CONFIG_JSON=\"$(printf '%s' '{b64_cfg}' | base64 -d)\" python3 -"
             with open(script_path, "rb") as src_f:
                 subprocess.run(
                     ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", device["ssh_host"], remote_cmd],
@@ -83,7 +88,7 @@ def _run_meta(device, out_path, meta_cfg_json):
 def _run_hours(device, out_path):
     name = device["name"]
     script_path = os.path.join(REMOTE_DIR, "collect_hours.py")
-    print(f"[token-cost] Collecting active hours from {name}...", file=sys.stderr, flush=True)
+    print(f"[burnlog] Collecting active hours from {name}...", file=sys.stderr, flush=True)
     with open(out_path, "wb") as out_f:
         if device.get("local"):
             subprocess.run([sys.executable, script_path], stdout=out_f, check=True)

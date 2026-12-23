@@ -4,10 +4,10 @@ import os
 import unittest
 from contextlib import redirect_stdout
 
-from token_cost.common import canonical_session_id
-from token_cost.manifest import Manifest
-from token_cost.report import aggregate, render_json
-from token_cost.resolve import (
+from burnlog.common import canonical_session_id
+from burnlog.manifest import Manifest
+from burnlog.report import aggregate, render_json
+from burnlog.resolve import (
     allocate_splits,
     resolve_antigravity_entry,
     resolve_codex_entry,

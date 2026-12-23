@@ -1,4 +1,4 @@
-"""Support `python3 -m token_cost`."""
+"""Support `python3 -m burnlog`."""
 
 from .cli import main
 

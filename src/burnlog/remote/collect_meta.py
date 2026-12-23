@@ -5,7 +5,7 @@ Standalone Python 3.9+ script with zero third-party dependencies so it can be
 piped directly over SSH (`ssh host 'python3 -' < collect_meta.py`).
 
 Accepts an optional JSON config file (`--config-json PATH`) or env var
-(`TOKEN_COST_META_CONFIG`) specifying:
+(`BURNLOG_META_CONFIG`) specifying:
   {
     "umbrella_paths": ["~/Projects", "~/Projects/acme-corp"],
     "org_dirs": ["~/Projects/acme-corp"],
@@ -761,15 +761,15 @@ def collect_git_remotes(cfg):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config-json", default=os.environ.get("TOKEN_COST_META_CONFIG", ""))
+    ap.add_argument("--config-json", default=os.environ.get("BURNLOG_META_CONFIG", ""))
     args = ap.parse_args()
 
     raw_cfg = {}
     if args.config_json and os.path.exists(args.config_json):
         with open(args.config_json) as f:
             raw_cfg = json.load(f)
-    elif os.environ.get("TOKEN_COST_META_CONFIG_JSON"):
-        raw_cfg = json.loads(os.environ["TOKEN_COST_META_CONFIG_JSON"])
+    elif os.environ.get("BURNLOG_META_CONFIG_JSON"):
+        raw_cfg = json.loads(os.environ["BURNLOG_META_CONFIG_JSON"])
 
     cfg = build_config(raw_cfg)
     zstd_bin = find_zstd()

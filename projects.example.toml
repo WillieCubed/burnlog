@@ -1,4 +1,4 @@
-# Copy to ~/.config/token-cost/projects.toml and replace with your own orgs and repos.
+# Copy to ~/.config/burnlog/projects.toml and replace with your own orgs and repos.
 # Resolution order:
 #   1. Exact git remote ("owner/repo", case-insensitive)
 #   2. Normalized local path or alias (after stripping worktree wrappers)

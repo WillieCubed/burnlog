@@ -1,6 +1,6 @@
-# Copy to ~/.config/token-cost/devices.toml and list your machines.
-# Optional override for cached per-device JSON reports (defaults to ~/.cache/token-cost/reports).
-# cache_dir = "~/.cache/token-cost/reports"
+# Copy to ~/.config/burnlog/devices.toml and list your machines.
+# Optional override for cached per-device JSON reports (defaults to ~/.cache/burnlog/reports).
+# cache_dir = "~/.cache/burnlog/reports"
 
 [[devices]]
 name = "desktop"
