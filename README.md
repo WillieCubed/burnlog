@@ -13,29 +13,42 @@ Aggregate local AI coding-agent token usage and API-equivalent USD cost across m
 
 ## Quick start
 
-Copy the example configs into `~/.config/token-cost/` (or `$XDG_CONFIG_HOME/token-cost/`):
+Install locally (optional) with `uv tool install .` or `pipx install .`, or invoke `bin/token-cost` directly.
+
+Bootstrap starter configs from your existing repositories:
 
 ```sh
-mkdir -p ~/.config/token-cost
-cp projects.example.toml ~/.config/token-cost/projects.toml
-cp devices.example.toml ~/.config/token-cost/devices.toml
+bin/token-cost init --root ~/Projects
+bin/token-cost doctor
+bin/token-cost report --refresh --level product --min-cost 10
 ```
 
-Edit both files with your own organizations, repository paths, git remotes, umbrella directories, and SSH hosts. Run the pipeline:
+You can also copy `projects.example.toml` and `devices.example.toml` into `~/.config/token-cost/` (or `$XDG_CONFIG_HOME/token-cost/`) manually.
+
+Subsequent runs reuse cached per-device JSON reports under `~/.cache/token-cost/reports/` (or `cache_dir` in `devices.toml` / `TOKEN_COST_CACHE`), printing cache ages in table mode:
 
 ```sh
-./run.sh --refresh --level product --min-cost 10
+bin/token-cost report --level repo --min-cost 25
+bin/token-cost report --max-age 6h --level org
+bin/token-cost report --since 2026-11-01 --until 2026-11-30 --level org
+bin/token-cost report --device laptop --agent claude --level product
+bin/token-cost report --format csv --level repo > report.csv
+bin/token-cost report --format json --level repo > report.json
 ```
 
-Subsequent runs reuse cached per-device JSON reports under `~/.cache/token-cost/reports/` (or `cache_dir` in `devices.toml` / `TOKEN_COST_CACHE`):
+`./run.sh` remains as a thin wrapper for `bin/token-cost report`.
 
-```sh
-./run.sh --level repo --min-cost 25
-./run.sh --since 2026-11-01 --until 2026-11-30 --level org
-./run.sh --device laptop --agent claude --level product
-./run.sh --format csv --level repo > report.csv
-./run.sh --format json --level repo > report.json
-```
+## Subcommands
+
+- **`doctor [--offline] [--format table|json]`**: Check Python, `zstd`, `bunx`/`npx`, config files, SSH reachability, cache ages, and agent auto-delete retention settings (`cleanupPeriodDays`, Gemini CLI `sessionRetention`).
+- **`init [--root ~/Projects] [--dry-run] [--force]`**: Scan org/repo directories and git `origin` remotes to generate starter `projects.toml` and `devices.toml`.
+- **`group [--limit 25] [--dry-run]`**: Interactively triage the highest-cost `unmapped` paths into existing targets, new `org/product/repo` entries, `[umbrella]` roots, or `ignored`, showing a TOML preview before saving.
+- **`report [...]`**: Aggregate deduplicated cost and tokens across all configured devices and reconcile every `(device, agent)` bucket back to `ccusage`.
+- **`top [--limit 10] [--format table|json]`**: Show the most expensive sessions with their opening prompt or title (Claude Code, Codex, and Antigravity).
+- **`hours [--refresh] [--max-age 6h] [--format table|json]`**: Run `collect_hours.py` across every configured local and SSH device and union 1-minute UTC epoch bins to report wall-clock active hours, concurrency, and USD/hour.
+- **`tools [--device NAME] [--min-cost 25] [--max-sessions 400] [--format table|json]`**: Run `analyze_tools.py` on a local device for tool-call spend, duration, output bloat, and CI-polling share.
+
+Coding agents can read [SKILL.md](SKILL.md) for the compact command contract and safety rules.
 
 ## How attribution works
 
