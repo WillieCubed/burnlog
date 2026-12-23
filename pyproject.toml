@@ -12,7 +12,10 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
-token-cost = "cli:main"
+token-cost = "token_cost.cli:main"
 
-[tool.setuptools]
-py-modules = ["cli", "token_cost", "collect_meta", "collect_hours", "analyze_tools"]
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+token_cost = ["remote/*.py"]

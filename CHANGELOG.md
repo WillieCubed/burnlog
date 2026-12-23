@@ -2,7 +2,10 @@
 
 ## 0.2.0 - 2026-12-22
 
-- Added unified `token-cost` CLI (`cli.py` and `bin/token-cost`) with `pyproject.toml` packaging for zero-dependency installation via `uv tool install .` or `pipx install .`.
+- Refactored monolithic root scripts into a `src/token_cost/` package (`common`, `manifest`, `resolve`, `cache`, `report`, `tools`, `hours`, `top`, `setup`, `cli`) with standalone Python 3.9+ SSH collectors under `src/token_cost/remote/`.
+- Split `tests/` into module-aligned test files (`test_manifest.py`, `test_resolve.py`, `test_collectors.py`, `test_tools.py`, `test_cli.py`).
+- Fixed CI to run automatically on `ubuntu-latest` (Python 3.11 and 3.13) plus `shellcheck`, moving `macos-latest` to manual `workflow_dispatch` to avoid 15-minute hosted-runner queue cancellations.
+- Added unified `token-cost` CLI (`bin/token-cost`) with `pyproject.toml` packaging for zero-dependency installation via `uv tool install .` or `pipx install .`.
 - Added `init` to auto-generate starter `projects.toml` and `devices.toml` from local repositories and git remotes.
 - Added `group` to interactively assign top `unmapped` paths by USD cost descending, with `--dry-run` preview.
 - Added `doctor` to check runtimes, configs, SSH connectivity, cache freshness, and Claude/Gemini auto-delete retention settings.
