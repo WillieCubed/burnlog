@@ -363,6 +363,7 @@ def main():
     ap.add_argument("--manifest", default=tc.default_manifest_path())
     ap.add_argument("--min-cost", type=float, default=25.0)
     ap.add_argument("--max-sessions", type=int, default=400)
+    ap.add_argument("--format", choices=("table", "json"), default="table")
     args = ap.parse_args()
 
     cc = json.load(open(args.ccusage))
@@ -458,6 +459,49 @@ def main():
         if sess_ci_cost >= 20.0:
             session_waste.append((sess_ci_cost, sess_ci_cost / cost * 100, cost, active_s / 3600, sess_poll_calls, sess_log_bytes / 1e6, ag, label, csid[:8]))
 
+    waste_cats = ("ci_polling", "ci_log_reading", "sleep_wait")
+    waste_usd = sum(cat_stats[c]["cost"] for c in waste_cats)
+    build_usd = cat_stats["build_and_test"]["cost"]
+    denom = scanned_cost or 1.0
+
+    if args.format == "json":
+        payload = {
+            "sessions_scanned": len(targets),
+            "scanned_cost_usd": scanned_cost,
+            "total_pool_usd": total_pool,
+            "active_session_hours": total_active_secs / 3600,
+            "ci_waste_usd": waste_usd,
+            "ci_waste_share": waste_usd / denom,
+            "ci_plus_build_usd": waste_usd + build_usd,
+            "ci_plus_build_share": (waste_usd + build_usd) / denom,
+            "categories": {
+                cat: {
+                    "usd": v["cost"],
+                    "share": v["cost"] / denom,
+                    "calls": int(v["calls"]),
+                    "hours": v["dur"] / 3600,
+                    "avg_sec": (v["dur"] / v["calls"]) if v["calls"] else 0.0,
+                    "output_mb": v["res_bytes"] / 1e6,
+                }
+                for cat, v in sorted(cat_stats.items(), key=lambda x: -x[1]["cost"])
+            },
+            "top_calls": [
+                {"usd": s, "agent": ag, "category": cat, "project": lbl, "session_id": sid, "dur_sec": dur, "output_kb": rb / 1e3, "snippet": snip}
+                for s, ag, cat, lbl, sid, dur, rb, snip in sorted(top_calls, reverse=True)[:15]
+            ],
+            "top_bloat": [
+                {"output_kb": rb / 1e3, "usd": s, "agent": ag, "category": cat, "project": lbl, "session_id": sid, "snippet": snip}
+                for rb, s, ag, cat, lbl, sid, snip in sorted(top_bloat, reverse=True)[:10]
+            ],
+            "top_ci_waste_sessions": [
+                {"waste_usd": wc, "waste_share": wpct / 100, "session_usd": cost, "active_hours": hrs, "polls": pc, "log_mb": mb, "agent": ag, "project": lbl, "session_id": sid}
+                for wc, wpct, cost, hrs, pc, mb, ag, lbl, sid in sorted(session_waste, reverse=True)[:12]
+            ],
+        }
+        json.dump(payload, sys.stdout, indent=2)
+        print()
+        return
+
     print(f"Scanned {len(targets)} sessions covering ${scanned_cost:,.2f} of ${total_pool:,.2f} Claude+Codex spend ({(scanned_cost/total_pool*100) if total_pool else 0:.1f}%)")
     print(f"Total active session-hours (gaps <=15m, subagents deduplicated): {total_active_secs/3600:,.1f} hours")
 
@@ -469,10 +513,6 @@ def main():
         avg_s = (v["dur"] / v["calls"]) if v["calls"] else 0
         print(f"{cat:<24} ${v['cost']:>11,.2f} {pct:>6.1f}% {v['calls']:>9,.0f} {hrs:>8.1f} {avg_s:>7.1f} {v['res_bytes']/1e6:>9.1f}")
 
-    waste_cats = ("ci_polling", "ci_log_reading", "sleep_wait")
-    waste_usd = sum(cat_stats[c]["cost"] for c in waste_cats)
-    build_usd = cat_stats["build_and_test"]["cost"]
-    denom = scanned_cost or 1.0
     print(f"\nPure CI/polling/log-reading/sleep: ${waste_usd:,.2f} ({waste_usd/denom*100:.1f}% of scanned spend)")
     print(f"Including build & test commands:   ${waste_usd + build_usd:,.2f} ({(waste_usd + build_usd)/denom*100:.1f}% of scanned spend)")
 
