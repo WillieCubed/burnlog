@@ -1,0 +1,14 @@
+# Copy to ~/.config/token-cost/devices.toml and list your machines.
+# Optional override for cached per-device JSON reports (defaults to ~/.cache/token-cost/reports).
+# cache_dir = "~/.cache/token-cost/reports"
+
+[[devices]]
+name = "desktop"
+local = true
+ccusage_cmd = ["npx", "-y", "ccusage@latest", "session", "--json", "--by-agent"]
+
+[[devices]]
+name = "laptop"
+ssh_host = "laptop"
+# Use a login shell if node/npx/bun are managed by nvm, mise, or Homebrew.
+ccusage_cmd = ["zsh", "-lc", "npx -y ccusage@latest session --json --by-agent"]

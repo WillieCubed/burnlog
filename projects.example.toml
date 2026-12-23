@@ -1,0 +1,76 @@
+# Copy to ~/.config/token-cost/projects.toml and replace with your own orgs and repos.
+# Resolution order:
+#   1. Exact git remote ("owner/repo", case-insensitive)
+#   2. Normalized local path or alias (after stripping worktree wrappers)
+#   3. Parent session inheritance for subagents without a specific repo path
+#   4. Per-turn cursor attribution for sessions rooted at an [umbrella] path
+#   5. Always-visible fallback ("unmapped")
+
+[orgs.acme]
+label = "Acme Corp"
+
+[orgs.personal]
+label = "Personal"
+
+[discovery]
+# Org directories scanned for git remotes and used to trim split paths.
+org_dirs = [
+  "~/Projects/acme",
+  "~/Projects/personal",
+]
+# Worktree roots stripped down to repo names when matching older sessions.
+worktree_roots = [
+  "~/.codex/worktrees",
+  "~/.gemini/antigravity/worktrees",
+]
+# Optional extra prefixes outside ~/Projects (for example temp audit dirs).
+extra_path_prefixes = []
+
+[umbrella]
+# Directories that may host sessions touching multiple products or repos.
+# Order matters: longer prefixes are checked first.
+paths = [
+  { path = "~/Projects/acme", org = "acme" },
+  { path = "~/Projects/personal", org = "personal" },
+  { path = "~/Projects", org = "cross-org" },
+  { path = "~", org = "personal", default_product = "misc", default_repo = "home" },
+]
+
+# Optional substring rules for non-repo paths (for example desktop scratch dirs).
+[[path_rules]]
+contains = "/claude/scratch-workspaces"
+org = "personal"
+product = "misc"
+repo = "claude-desktop-scratch"
+
+# Each [[repos]] entry defines one canonical (org, product, repo) row.
+[[repos]]
+org = "acme"
+product = "widget"
+repo = "widget-web"
+remotes = ["acme/widget-web"]
+paths = ["~/Projects/acme/widget-web"]
+names = ["widget-web"]
+
+[[repos]]
+org = "acme"
+product = "widget"
+repo = "widget-mobile"
+remotes = ["acme/widget-mobile"]
+paths = ["~/Projects/acme/widget-mobile"]
+names = ["widget-mobile"]
+
+[[repos]]
+org = "acme"
+product = "website"
+repo = "website"
+remotes = ["acme/website"]
+paths = ["~/Projects/acme/website"]
+
+[[repos]]
+org = "personal"
+product = "notes-app"
+repo = "notes-app"
+remotes = ["example/notes-app"]
+paths = ["~/Projects/personal/notes-app"]
+names = ["notes-app"]
