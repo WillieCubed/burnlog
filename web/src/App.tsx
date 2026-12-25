@@ -24,6 +24,7 @@ import {
   SunburstChart,
   SunburstNode,
   TreemapChart,
+  TreemapNode,
 } from "./charts";
 import {
   IconAlertTriangle,
@@ -191,6 +192,12 @@ export function App() {
   const [summary, setSummary] = useState<SummaryResp | null>(null);
   const [overviewProducts, setOverviewProducts] = useState<ProjectsResp | null>(null);
   const [projects, setProjects] = useState<ProjectsResp | null>(null);
+  const [projectTree, setProjectTree] = useState<{
+    qs: string;
+    org: ProjectsResp;
+    product: ProjectsResp;
+    repo: ProjectsResp;
+  } | null>(null);
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [detail, setDetail] = useState<SessionDetailResp | null>(null);
@@ -211,7 +218,12 @@ export function App() {
     return s ? `?${s}` : "";
   }, [source, since]);
 
-  async function loadTab(active: Tab) {
+  async function loadTab(active: Tab, force = false) {
+    if (active === "projects" && !force && projectTree && projectTree.qs === qs) {
+      setProjects(projectTree[level]);
+      setLoading(false);
+      return;
+    }
     const reqId = ++reqIdRef.current;
     setLoading(true);
     setError(null);
@@ -228,8 +240,16 @@ export function App() {
         }
       } else if (active === "projects") {
         const sep = qs ? "&" : "?";
-        const res = await getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=${level}`);
-        if (reqId === reqIdRef.current) setProjects(res);
+        const [orgRes, prodRes, repoRes] = await Promise.all([
+          getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=org`),
+          getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=product`),
+          getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=repo`),
+        ]);
+        if (reqId === reqIdRef.current) {
+          const nextTree = { qs, org: orgRes, product: prodRes, repo: repoRes };
+          setProjectTree(nextTree);
+          setProjects(nextTree[level]);
+        }
       } else if (active === "sessions") {
         const sep = qs ? "&" : "?";
         const res = await getJson<SessionRow[]>(`/api/v1/sessions${qs}${sep}limit=80`);
@@ -272,7 +292,8 @@ export function App() {
     try {
       const res = await fetch("/api/v1/refresh", { method: "POST" });
       if (!res.ok) throw new Error(`Refresh failed (${res.status})`);
-      await loadTab(tab);
+      setProjectTree(null);
+      await loadTab(tab, true);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -555,9 +576,22 @@ export function App() {
         {tab === "projects" && projects && !loading && (
           <ProjectsView
             data={projects}
+            tree={projectTree}
             scopePrefix={projectScope}
             copiedPath={copiedPath}
             onCopy={copySnippet}
+            onSelectNode={(kind, key) => {
+              if (kind === "org") {
+                setProjectScope(`${key}/`);
+                setLevel("product");
+              } else if (kind === "product") {
+                setProjectScope(`${key}/`);
+                setLevel("repo");
+              } else {
+                const parts = key.split("/");
+                jumpToSessions(parts[parts.length - 1] ?? key);
+              }
+            }}
             onDrill={(rowKey) => {
               if (dataLevelIsDrillable(projects.level)) {
                 setProjectScope(`${rowKey}/`);
@@ -916,26 +950,36 @@ function OverviewView({
 
 type ProjectSortKey = "label" | "sessions" | "tokens" | "cost_usd";
 
+function slugOf(key: string): string {
+  const parts = key.split("/");
+  return parts[parts.length - 1] ?? key;
+}
+
 function ProjectsView({
   data,
+  tree,
   scopePrefix,
   copiedPath,
   onCopy,
+  onSelectNode,
   onDrill,
   onJumpLevel,
   onClearScope,
 }: {
   data: ProjectsResp;
+  tree: { org: ProjectsResp; product: ProjectsResp; repo: ProjectsResp } | null;
   scopePrefix: string | null;
   copiedPath: string | null;
   onCopy: (p: string) => void;
+  onSelectNode: (kind: "org" | "product" | "repo", key: string) => void;
   onDrill: (rowKey: string) => void;
   onJumpLevel: (nextLevel: "org" | "product" | "repo", nextScope: string | null) => void;
   onClearScope: () => void;
 }) {
   const [sortKey, setSortKey] = useState<ProjectSortKey>("cost_usd");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
-  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const [hoveredNode, setHoveredNode] = useState<TreemapNode | null>(null);
+  const [hoveredRowKey, setHoveredRowKey] = useState<string | null>(null);
 
   const handleSort = (col: ProjectSortKey) => {
     const [k, d] = toggleSort(sortKey, sortDir, col, col === "label" ? "asc" : "desc");
@@ -954,21 +998,103 @@ function ProjectsView({
     });
   }, [data.rows, scopePrefix, sortKey, sortDir]);
 
-  const treemapItems = useMemo(
-    () =>
-      rows.map((r) => ({
-        key: r.key,
-        label: r.label,
-        value: r.cost_usd,
-        sharePct: r.share_pct,
-        sessions: r.sessions,
-        tokens: r.tokens,
-        drillable: !r.key.startsWith("unmapped"),
-      })),
-    [rows],
-  );
+  const treemapNodes = useMemo((): TreemapNode[] => {
+    const buildRepoNodes = (prodKey: string, prodPathLabel: string): TreemapNode[] => {
+      if (!tree) return [];
+      return tree.repo.rows
+        .filter((repo) => repo.key.startsWith(`${prodKey}/`))
+        .map((repo) => {
+          const slug = slugOf(repo.key);
+          return {
+            key: repo.key,
+            kind: "repo" as const,
+            label: slug,
+            pathLabel: `${prodPathLabel} › ${slug}`,
+            value: repo.cost_usd,
+            sharePct: repo.share_pct,
+            sessions: repo.sessions,
+            tokens: repo.tokens,
+            drillable: !repo.key.startsWith("unmapped"),
+          };
+        });
+    };
 
-  const hoveredRow = hoveredKey ? rows.find((r) => r.key === hoveredKey) ?? null : null;
+    const buildProductNodes = (
+      prodRows: ProjectsResp["rows"],
+      orgLabelFor?: (orgKey: string) => string,
+    ): TreemapNode[] =>
+      prodRows.map((prod) => {
+        const slug = slugOf(prod.key);
+        const orgKey = prod.key.split("/")[0] ?? prod.key;
+        const orgPrefix = orgLabelFor ? `${orgLabelFor(orgKey)} › ` : "";
+        const pathLabel = `${orgPrefix}${slug}`;
+        const repos = buildRepoNodes(prod.key, pathLabel);
+        const redundantSingleRepo = repos.length === 1 && repos[0].label === slug;
+        const children = !prod.key.startsWith("unmapped") && !redundantSingleRepo ? repos : undefined;
+        return {
+          key: prod.key,
+          kind: "product" as const,
+          label: slug,
+          pathLabel,
+          value: prod.cost_usd,
+          sharePct: prod.share_pct,
+          sessions: prod.sessions,
+          tokens: prod.tokens,
+          drillable: !prod.key.startsWith("unmapped"),
+          children,
+        };
+      });
+
+    if (data.level === "org" && !scopePrefix) {
+      const orgLabelMap = new Map(rows.map((r) => [r.key, r.label]));
+      return rows.map((org) => {
+        const prodChildren = tree
+          ? buildProductNodes(
+              tree.product.rows.filter((p) => p.key.startsWith(`${org.key}/`)),
+              (k) => orgLabelMap.get(k) ?? k,
+            )
+          : [];
+        const redundantSingleProd =
+          prodChildren.length === 1 &&
+          (prodChildren[0].label === "unmapped" || org.key.startsWith("unmapped"));
+        return {
+          key: org.key,
+          kind: "org" as const,
+          label: org.label,
+          pathLabel: org.label,
+          value: org.cost_usd,
+          sharePct: org.share_pct,
+          sessions: org.sessions,
+          tokens: org.tokens,
+          drillable: !org.key.startsWith("unmapped"),
+          children:
+            !org.key.startsWith("unmapped") && !redundantSingleProd && prodChildren.length > 0
+              ? prodChildren
+              : undefined,
+        };
+      });
+    }
+
+    if (data.level === "product") {
+      const orgLabelMap = new Map((tree?.org.rows ?? []).map((r) => [r.key, r.label]));
+      return buildProductNodes(rows, (k) => orgLabelMap.get(k) ?? k);
+    }
+
+    return rows.map((r) => ({
+      key: r.key,
+      kind: "repo" as const,
+      label: slugOf(r.key),
+      pathLabel: r.label,
+      value: r.cost_usd,
+      sharePct: r.share_pct,
+      sessions: r.sessions,
+      tokens: r.tokens,
+      drillable: !r.key.startsWith("unmapped"),
+    }));
+  }, [rows, tree, data.level, scopePrefix]);
+
+  const activeHoverKey = hoveredNode?.key ?? hoveredRowKey;
+  const hoveredRow = hoveredRowKey ? rows.find((r) => r.key === hoveredRowKey) ?? null : null;
   const scopeParts = scopePrefix ? scopePrefix.slice(0, -1).split("/") : [];
 
   return (
@@ -1006,20 +1132,31 @@ function ProjectsView({
             })}
           </div>
           <div class="panel-head-actions">
-            {hoveredRow && (
+            {hoveredNode ? (
+              <span class="chart-readout">
+                <strong>{hoveredNode.pathLabel}</strong> · {fmtUsd(hoveredNode.value)} ({hoveredNode.sharePct.toFixed(1)}%) · {fmtNum(hoveredNode.sessions)} sessions
+                {hoveredNode.drillable
+                  ? hoveredNode.kind === "repo"
+                    ? " · Click to view sessions"
+                    : " · Click to zoom"
+                  : ""}
+              </span>
+            ) : hoveredRow ? (
               <span class="chart-readout">
                 <strong>{hoveredRow.label}</strong> · {fmtUsd(hoveredRow.cost_usd)} ({hoveredRow.share_pct.toFixed(1)}%) · {fmtNum(hoveredRow.sessions)} sessions
               </span>
+            ) : (
+              <span class="chart-readout">Hover to inspect · click a box to zoom</span>
             )}
             <span class="badge ok mono">delta={data.reconciliation_delta_usd.toFixed(4)}</span>
           </div>
         </div>
 
         <TreemapChart
-          items={treemapItems}
-          hoveredKey={hoveredKey}
-          onHover={setHoveredKey}
-          onSelect={onDrill}
+          nodes={treemapNodes}
+          hoveredKey={activeHoverKey}
+          onHover={setHoveredNode}
+          onSelect={(node) => onSelectNode(node.kind, node.key)}
         />
 
         <div class="table-wrap">
@@ -1063,15 +1200,17 @@ function ProjectsView({
             <tbody>
               {rows.map((r) => {
                 const drillable = !r.key.startsWith("unmapped");
-                const isCross = hoveredKey === r.key;
+                const isCross =
+                  activeHoverKey !== null &&
+                  (activeHoverKey === r.key || activeHoverKey.startsWith(`${r.key}/`));
                 const cls = `${drillable ? "clickable" : ""}${isCross ? " row-cross-hover" : ""}`.trim();
                 return (
                   <tr
                     key={r.key}
                     class={cls || undefined}
                     tabIndex={drillable ? 0 : undefined}
-                    onMouseEnter={() => setHoveredKey(r.key)}
-                    onMouseLeave={() => setHoveredKey(null)}
+                    onMouseEnter={() => setHoveredRowKey(r.key)}
+                    onMouseLeave={() => setHoveredRowKey(null)}
                     onClick={drillable ? () => onDrill(r.key) : undefined}
                     onKeyDown={
                       drillable
