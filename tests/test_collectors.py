@@ -29,8 +29,8 @@ class RemoteCollectorTests(unittest.TestCase):
     def test_claude_umbrella_merges_streaming_message_id_and_tracks_model(self):
         cfg = cm.build_config({"umbrella_paths": ["~/Projects/acme"], "org_dirs": ["~/Projects/acme"]})
         lines = [
-            {"type": "assistant", "cwd": f"{self.home}/Projects/acme", "timestamp": "2026-10-01T00:00:00Z", "message": {"id": "msg_1", "model": "claude-opus-5", "content": [{"type": "thinking", "thinking": "x"}], "usage": {"input_tokens": 10, "output_tokens": 50, "cache_read_input_tokens": 1000}}},
-            {"type": "assistant", "cwd": f"{self.home}/Projects/acme", "timestamp": "2026-10-01T00:00:01Z", "message": {"id": "msg_1", "model": "claude-opus-5", "content": [{"type": "tool_use", "id": "tu_1", "name": "Read", "input": {"file_path": f"{self.home}/Projects/acme/widget-web/a.ts"}}], "usage": {"input_tokens": 10, "output_tokens": 50, "cache_read_input_tokens": 1000}}},
+            {"type": "assistant", "cwd": f"{self.home}/Projects/acme", "timestamp": "2026-10-01T00:00:00Z", "message": {"id": "msg_1", "model": "model-a", "content": [{"type": "thinking", "thinking": "x"}], "usage": {"input_tokens": 10, "output_tokens": 50, "cache_read_input_tokens": 1000}}},
+            {"type": "assistant", "cwd": f"{self.home}/Projects/acme", "timestamp": "2026-10-01T00:00:01Z", "message": {"id": "msg_1", "model": "model-a", "content": [{"type": "tool_use", "id": "tu_1", "name": "Read", "input": {"file_path": f"{self.home}/Projects/acme/widget-web/a.ts"}}], "usage": {"input_tokens": 10, "output_tokens": 50, "cache_read_input_tokens": 1000}}},
         ]
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tf:
             for obj in lines:
@@ -41,8 +41,8 @@ class RemoteCollectorTests(unittest.TestCase):
             self.assertIn("~/Projects/acme/widget-web", splits)
             self.assertNotIn("__UNATTRIBUTED__", splits)
             self.assertEqual(splits["~/Projects/acme/widget-web"]["cache_read"], 1000)
-            self.assertIn("claude-opus-5", by_model)
-            self.assertEqual(by_model["claude-opus-5"]["~/Projects/acme/widget-web"]["cache_read"], 1000)
+            self.assertIn("model-a", by_model)
+            self.assertEqual(by_model["model-a"]["~/Projects/acme/widget-web"]["cache_read"], 1000)
         finally:
             os.unlink(fp)
 
@@ -58,7 +58,7 @@ class RemoteCollectorTests(unittest.TestCase):
                     "cwd": f"{self.home}/Projects/acme",
                     "message": {
                         "id": "m1",
-                        "model": "claude-opus-5",
+                        "model": "model-a",
                         "content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": f"{self.home}/Projects/acme/web/a.ts"}}],
                         "usage": {"input_tokens": 100, "output_tokens": 10},
                     },
@@ -70,7 +70,7 @@ class RemoteCollectorTests(unittest.TestCase):
                     "cwd": f"{self.home}/Projects/acme",
                     "message": {
                         "id": "m2",
-                        "model": "claude-sonnet-5",
+                        "model": "model-b",
                         "content": [{"type": "tool_use", "id": "t2", "name": "Read", "input": {"file_path": f"{self.home}/Projects/acme/api/b.ts"}}],
                         "usage": {"input_tokens": 200, "output_tokens": 20},
                     },
@@ -81,13 +81,13 @@ class RemoteCollectorTests(unittest.TestCase):
             self.assertEqual(list(out.keys()), ["parent-1"])
             self.assertIn("~/Projects/acme/web", out["parent-1"]["splits"])
             self.assertIn("~/Projects/acme/api", out["parent-1"]["splits"])
-            self.assertIn("claude-opus-5", out["parent-1"]["splits_by_model"])
-            self.assertIn("claude-sonnet-5", out["parent-1"]["splits_by_model"])
+            self.assertIn("model-a", out["parent-1"]["splits_by_model"])
+            self.assertIn("model-b", out["parent-1"]["splits_by_model"])
 
     def test_codex_umbrella_delta_compaction_and_model_splits(self):
         cfg = cm.build_config({"umbrella_paths": ["~/Projects/acme"], "org_dirs": ["~/Projects/acme"]})
         lines = [
-            {"type": "turn_context", "payload": {"cwd": f"{self.home}/Projects/acme/widget-mobile", "model": "gpt-6-sol"}},
+            {"type": "turn_context", "payload": {"cwd": f"{self.home}/Projects/acme/widget-mobile", "model": "model-c"}},
             {"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 200, "cached_input_tokens": 100, "output_tokens": 20}}}},
             {"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 500, "cached_input_tokens": 300, "output_tokens": 50}}}},
             {"type": "token_usage_record", "payload": {"response_id": "r1", "usage": {"input_tokens": 40, "cached_input_tokens": 10, "output_tokens": 5}}},
@@ -103,7 +103,7 @@ class RemoteCollectorTests(unittest.TestCase):
             self.assertEqual(bucket["input"], 230)
             self.assertEqual(bucket["cache_read"], 310)
             self.assertEqual(bucket["output"], 55)
-            self.assertIn("gpt-6-sol", by_model)
+            self.assertIn("model-c", by_model)
         finally:
             os.unlink(fp)
 

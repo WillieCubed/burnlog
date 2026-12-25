@@ -27,7 +27,7 @@ class ToolsTests(unittest.TestCase):
 
     def test_claude_session_merges_split_message_id_and_model(self):
         lines = [
-            {"type": "assistant", "timestamp": "2026-10-01T00:00:00Z", "message": {"id": "m1", "model": "claude-opus-5", "content": [{"type": "thinking", "thinking": "x"}], "usage": {"input_tokens": 10, "output_tokens": 50, "cache_read_input_tokens": 1000}}},
+            {"type": "assistant", "timestamp": "2026-10-01T00:00:00Z", "message": {"id": "m1", "model": "model-a", "content": [{"type": "thinking", "thinking": "x"}], "usage": {"input_tokens": 10, "output_tokens": 50, "cache_read_input_tokens": 1000}}},
             {"type": "assistant", "timestamp": "2026-10-01T00:00:01Z", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "tu1", "name": "Read", "input": {"file_path": "/a.ts"}}], "usage": {"input_tokens": 10, "output_tokens": 50, "cache_read_input_tokens": 1000}}},
         ]
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tf:
@@ -37,7 +37,7 @@ class ToolsTests(unittest.TestCase):
         try:
             turns, _ = scan_claude_session([fp])
             self.assertEqual(len(turns), 1)
-            self.assertEqual(turns[0]["model"], "claude-opus-5")
+            self.assertEqual(turns[0]["model"], "model-a")
             self.assertEqual(len(turns[0]["tools"]), 1)
             self.assertEqual(turns[0]["tools"][0]["cat"], "file_read_search")
         finally:
@@ -45,7 +45,7 @@ class ToolsTests(unittest.TestCase):
 
     def test_codex_session_handles_compaction_dedup_and_model(self):
         lines = [
-            {"type": "turn_context", "timestamp": "2026-10-01T00:00:00Z", "payload": {"model": "gpt-6-sol"}},
+            {"type": "turn_context", "timestamp": "2026-10-01T00:00:00Z", "payload": {"model": "model-c"}},
             {"type": "token_usage_record", "timestamp": "2026-10-01T00:00:01Z", "payload": {"response_id": "r1", "usage": {"input_tokens": 100, "cached_input_tokens": 20, "output_tokens": 10}}},
             {"type": "token_usage_record", "timestamp": "2026-10-01T00:00:02Z", "payload": {"response_id": "r1", "usage": {"input_tokens": 100, "cached_input_tokens": 20, "output_tokens": 10}}},
         ]
@@ -56,7 +56,7 @@ class ToolsTests(unittest.TestCase):
         try:
             turns, _ = scan_codex_session(fp, None)
             self.assertEqual(len(turns), 1)
-            self.assertEqual(turns[0]["model"], "gpt-6-sol")
+            self.assertEqual(turns[0]["model"], "model-c")
         finally:
             os.unlink(fp)
 
