@@ -38,6 +38,63 @@ const RANGE_PRESETS: { label: string; days: number | null }[] = [
   { label: "All", days: null },
 ];
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function niceAxisScale(maxVal: number): { ceiling: number; ticks: number[] } {
+  if (!(maxVal > 0)) {
+    return { ceiling: 1, ticks: [1, 0.5, 0] };
+  }
+  const targetSteps = 3;
+  const rough = maxVal / targetSteps;
+  const mag = 10 ** Math.floor(Math.log10(rough));
+  const norm = rough / mag;
+  const stepNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+  const step = stepNorm * mag;
+  const ceiling = Math.ceil(maxVal / step) * step;
+  const ticks: number[] = [];
+  for (let v = ceiling; v > step * 0.1; v -= step) {
+    ticks.push(Math.round(v * 100) / 100);
+  }
+  ticks.push(0);
+  return { ceiling, ticks };
+}
+
+function fmtUsdAxis(n: number): string {
+  if (n === 0) return "$0";
+  if (n >= 1000) {
+    const k = n / 1000;
+    return `$${Number.isInteger(k) ? k.toFixed(0) : k.toFixed(1)}K`;
+  }
+  if (n < 10) return `$${n.toFixed(2).replace(/\.00$/, "")}`;
+  return `$${Math.round(n)}`;
+}
+
+function fmtShortDate(iso: string): string {
+  const parts = iso.split("-");
+  if (parts.length !== 3) return iso;
+  const month = MONTHS[Number(parts[1]) - 1];
+  const day = Number(parts[2]);
+  if (!month || Number.isNaN(day)) return iso;
+  return `${month} ${day}`;
+}
+
+function pickXTicks(days: DailyRow[]): { idx: number; label: string }[] {
+  if (days.length === 0) return [];
+  if (days.length <= 5) {
+    return days.map((d, idx) => ({ idx, label: fmtShortDate(d.key) }));
+  }
+  const count = 5;
+  const seen = new Set<number>();
+  const out: { idx: number; label: string }[] = [];
+  for (let i = 0; i < count; i++) {
+    const idx = Math.round((i * (days.length - 1)) / (count - 1));
+    if (seen.has(idx)) continue;
+    seen.add(idx);
+    out.push({ idx, label: fmtShortDate(days[idx].key) });
+  }
+  return out;
+}
+
 function dateDaysAgo(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() - (days - 1));
@@ -410,7 +467,9 @@ function OverviewView({
     );
   }
   const days = [...data.daily].slice(0, 30).reverse();
-  const maxDay = Math.max(...days.map((d) => d.cost_usd), 1);
+  const maxDay = Math.max(...days.map((d) => d.cost_usd), 0);
+  const yScale = niceAxisScale(maxDay);
+  const xTicks = pickXTicks(days);
   const sources = Object.entries(data.by_source).sort((a, b) => b[1].cost_usd - a[1].cost_usd);
   const maxSrc = Math.max(...sources.map((s) => s[1].cost_usd), 1);
   const activeDay = hoveredDay ?? pinnedDay;
@@ -466,35 +525,67 @@ function OverviewView({
               )}
             </div>
           </div>
-          <div
-            class={activeDay ? "chart-bars has-active" : "chart-bars"}
-            onMouseLeave={() => setHoveredDay(null)}
-          >
-            {days.map((d) => {
-              const isActive = activeDay?.key === d.key;
-              const isPinned = pinnedDay?.key === d.key;
-              return (
-                <button
-                  type="button"
-                  key={d.key}
-                  class={`bar-btn${isActive ? " active" : ""}${isPinned ? " pinned" : ""}`}
-                  aria-label={`${d.key}: ${fmtUsd(d.cost_usd)}, ${fmtNum(d.sessions)} sessions`}
-                  onMouseEnter={() => setHoveredDay(d)}
-                  onFocus={() => setHoveredDay(d)}
-                  onBlur={() => setHoveredDay(null)}
-                  onClick={() => setPinnedDay((prev) => (prev?.key === d.key ? null : d))}
-                >
+          <div class="chart-frame">
+            <div class="chart-y" aria-hidden="true">
+              {yScale.ticks.map((tick) => (
+                <span key={tick}>{fmtUsdAxis(tick)}</span>
+              ))}
+            </div>
+            <div class="chart-area">
+              <div class="chart-grid" aria-hidden="true">
+                {yScale.ticks.map((tick) => (
                   <div
-                    class="bar-fill"
-                    style={`height: ${Math.max(2, (d.cost_usd / maxDay) * 100)}%`}
+                    key={tick}
+                    class={tick === 0 ? "chart-grid-line baseline" : "chart-grid-line"}
+                    style={`bottom: ${(tick / yScale.ceiling) * 100}%`}
                   />
-                </button>
-              );
-            })}
-          </div>
-          <div class="chart-axis">
-            <span>{days[0]?.key}</span>
-            <span>{days[days.length - 1]?.key}</span>
+                ))}
+              </div>
+              <div
+                class={activeDay ? "chart-bars has-active" : "chart-bars"}
+                onMouseLeave={() => setHoveredDay(null)}
+              >
+                {days.map((d) => {
+                  const isActive = activeDay?.key === d.key;
+                  const isPinned = pinnedDay?.key === d.key;
+                  const pct = yScale.ceiling > 0 ? (d.cost_usd / yScale.ceiling) * 100 : 0;
+                  return (
+                    <button
+                      type="button"
+                      key={d.key}
+                      class={`bar-btn${isActive ? " active" : ""}${isPinned ? " pinned" : ""}`}
+                      aria-label={`${d.key}: ${fmtUsd(d.cost_usd)}, ${fmtNum(d.sessions)} sessions`}
+                      onMouseEnter={() => setHoveredDay(d)}
+                      onFocus={() => setHoveredDay(d)}
+                      onBlur={() => setHoveredDay(null)}
+                      onClick={() => setPinnedDay((prev) => (prev?.key === d.key ? null : d))}
+                    >
+                      <div
+                        class="bar-fill"
+                        style={`height: ${d.cost_usd > 0 ? Math.max(1.5, pct) : 0}%`}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div aria-hidden="true" />
+            <div class="chart-x" aria-hidden="true">
+              {xTicks.map((t, i) => {
+                const isFirst = i === 0;
+                const isLast = i === xTicks.length - 1;
+                const posStyle = isFirst
+                  ? "left: 0;"
+                  : isLast
+                    ? "right: 0;"
+                    : `left: ${((t.idx + 0.5) / days.length) * 100}%; transform: translateX(-50%);`;
+                return (
+                  <span key={t.idx} class="chart-x-tick" style={posStyle}>
+                    {t.label}
+                  </span>
+                );
+              })}
+            </div>
           </div>
         </div>
         <div class="card">
@@ -879,6 +970,13 @@ function BloatView({
               onClick={() => setPinnedSeg((prev) => (prev === seg.id ? null : seg.id))}
             />
           ))}
+        </div>
+        <div class="stack-axis" aria-hidden="true">
+          <span>0%</span>
+          <span>25%</span>
+          <span>50%</span>
+          <span>75%</span>
+          <span>100%</span>
         </div>
         <div class="legend" onMouseLeave={() => setHoveredSeg(null)}>
           {segments.map((seg) => (
@@ -1352,7 +1450,7 @@ function SessionDrawer({ detail, onClose }: { detail: SessionDetailResp; onClose
               <tr>
                 <th class="num">#</th>
                 <th>Model</th>
-                <th>Context window</th>
+                <th>Context window (0–{fmtTok(visibleMaxCtx)})</th>
                 <th class="num">Cost</th>
               </tr>
             </thead>
