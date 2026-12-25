@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   AuditResp,
   BloatResp,
+  DailyRow,
   DevicesResp,
   ProjectsResp,
   RoiResp,
@@ -9,6 +10,8 @@ import {
   SessionRow,
   SummaryResp,
   ToolsResp,
+  fmtBytes,
+  fmtMs,
   fmtNum,
   fmtTok,
   fmtUsd,
@@ -16,8 +19,9 @@ import {
 } from "./api";
 
 type Tab = "overview" | "projects" | "sessions" | "bloat" | "roi";
-type ThemePref = "auto" | "light" | "dark";
 type DrawerMode = "timeline" | "peak" | "first";
+type SortDir = "asc" | "desc";
+type BloatSegment = "gen" | "base" | "tool";
 
 const TAB_TITLES: Record<Tab, string> = {
   overview: "Overview",
@@ -27,57 +31,70 @@ const TAB_TITLES: Record<Tab, string> = {
   roi: "ROI & Devices",
 };
 
-const THEME_STORAGE_KEY = "burnlog-theme";
+const RANGE_PRESETS: { label: string; days: number | null }[] = [
+  { label: "7d", days: 7 },
+  { label: "30d", days: 30 },
+  { label: "90d", days: 90 },
+  { label: "All", days: null },
+];
 
-function readStoredTheme(): ThemePref {
-  try {
-    const val = localStorage.getItem(THEME_STORAGE_KEY);
-    if (val === "light" || val === "dark" || val === "auto") return val;
-  } catch {
-    // Ignore storage access errors in restricted browser contexts.
-  }
-  return "auto";
+function dateDaysAgo(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - (days - 1));
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
-function applyTheme(pref: ThemePref, animate: boolean) {
-  const root = document.documentElement;
-  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-  if (animate && !reduced) {
-    root.setAttribute("data-theme-transition", "");
-    window.setTimeout(() => root.removeAttribute("data-theme-transition"), 540);
-  }
-  if (pref === "auto") {
-    root.removeAttribute("data-theme");
-  } else {
-    root.setAttribute("data-theme", pref);
-  }
+function toggleSort<K extends string>(
+  curKey: K,
+  curDir: SortDir,
+  nextKey: K,
+  defaultDir: SortDir = "desc",
+): [K, SortDir] {
+  if (curKey === nextKey) return [curKey, curDir === "desc" ? "asc" : "desc"];
+  return [nextKey, defaultDir];
 }
 
-function nextTheme(current: ThemePref): ThemePref {
-  if (current === "auto") return "light";
-  if (current === "light") return "dark";
-  return "auto";
-}
-
-function themeLabel(pref: ThemePref): string {
-  if (pref === "light") return "Theme: Light";
-  if (pref === "dark") return "Theme: Dark";
-  return "Theme: Auto";
+function SortHeader<K extends string>({
+  label,
+  col,
+  sortKey,
+  sortDir,
+  align,
+  onSort,
+}: {
+  label: string;
+  col: K;
+  sortKey: K;
+  sortDir: SortDir;
+  align?: "num";
+  onSort: (col: K) => void;
+}) {
+  const active = sortKey === col;
+  return (
+    <th class={align} aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+      <button type="button" class={active ? "sort-btn active" : "sort-btn"} onClick={() => onSort(col)}>
+        <span>{label}</span>
+        {active && <span class="sort-arrow">{sortDir === "asc" ? "↑" : "↓"}</span>}
+      </button>
+    </th>
+  );
 }
 
 export function App() {
   const [tab, setTab] = useState<Tab>("overview");
-  const [theme, setTheme] = useState<ThemePref>(() => readStoredTheme());
   const [source, setSource] = useState("");
   const [since, setSince] = useState("");
   const [level, setLevel] = useState<"org" | "product" | "repo">("org");
+  const [projectScope, setProjectScope] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const reqIdRef = useRef(0);
-  const hasMountedTheme = useRef(false);
 
   const [summary, setSummary] = useState<SummaryResp | null>(null);
   const [projects, setProjects] = useState<ProjectsResp | null>(null);
@@ -88,16 +105,6 @@ export function App() {
   const [audit, setAudit] = useState<AuditResp | null>(null);
   const [roi, setRoi] = useState<RoiResp | null>(null);
   const [devices, setDevices] = useState<DevicesResp | null>(null);
-
-  useEffect(() => {
-    applyTheme(theme, hasMountedTheme.current);
-    hasMountedTheme.current = true;
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // Ignore storage access errors in restricted browser contexts.
-    }
-  }, [theme]);
 
   const qs = useMemo(() => {
     const p = new URLSearchParams();
@@ -185,6 +192,20 @@ export function App() {
     setTimeout(() => setCopiedPath(null), 1800);
   }
 
+  function jumpToSessions(query: string, sinceDate?: string) {
+    setSearch(query);
+    if (sinceDate !== undefined) setSince(sinceDate);
+    setTab("sessions");
+  }
+
+  const activePreset = useMemo(() => {
+    if (!since) return "All";
+    for (const p of RANGE_PRESETS) {
+      if (p.days !== null && dateDaysAgo(p.days) === since) return p.label;
+    }
+    return null;
+  }, [since]);
+
   const filteredSessions = useMemo(() => {
     const needle = search.trim().toLowerCase();
     if (!needle) return sessions;
@@ -221,14 +242,6 @@ export function App() {
             <button
               class="btn"
               type="button"
-              aria-label={`Color theme: ${theme}. Click to cycle theme.`}
-              onClick={() => setTheme((prev) => nextTheme(prev))}
-            >
-              {themeLabel(theme)}
-            </button>
-            <button
-              class="btn"
-              type="button"
               disabled={refreshing}
               onClick={handleRefresh}
             >
@@ -242,48 +255,63 @@ export function App() {
         <div class="view-head">
           <h2 class="view-title">{TAB_TITLES[tab]}</h2>
           <div class="filters">
-          <select
-            aria-label="Filter by agent"
-            value={source}
-            onChange={(e) => setSource((e.target as HTMLSelectElement).value)}
-          >
-            <option value="">All agents</option>
-            <option value="claude">Claude</option>
-            <option value="codex">Codex</option>
-            <option value="antigravity">Antigravity</option>
-            <option value="copilot">Copilot</option>
-            <option value="gemini">Gemini</option>
-            <option value="opencode">OpenCode</option>
-            <option value="lmstudio">LM Studio</option>
-          </select>
-          <input
-            type="date"
-            aria-label="Since date"
-            value={since}
-            onChange={(e) => setSince((e.target as HTMLInputElement).value)}
-          />
-          {tab === "projects" && (
+            <div class="segmented" role="group" aria-label="Date range">
+              {RANGE_PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  aria-pressed={activePreset === p.label}
+                  class={activePreset === p.label ? "active" : ""}
+                  onClick={() => setSince(p.days === null ? "" : dateDaysAgo(p.days))}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
             <select
-              aria-label="Attribution level"
-              value={level}
-              onChange={(e) =>
-                setLevel((e.target as HTMLSelectElement).value as "org" | "product" | "repo")
-              }
+              aria-label="Filter by agent"
+              value={source}
+              onChange={(e) => setSource((e.target as HTMLSelectElement).value)}
             >
-              <option value="org">By org</option>
-              <option value="product">By product</option>
-              <option value="repo">By repo</option>
+              <option value="">All agents</option>
+              <option value="claude">Claude</option>
+              <option value="codex">Codex</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="copilot">Copilot</option>
+              <option value="gemini">Gemini</option>
+              <option value="opencode">OpenCode</option>
+              <option value="lmstudio">LM Studio</option>
             </select>
-          )}
-          {tab === "sessions" && (
             <input
-              type="search"
-              aria-label="Filter sessions"
-              placeholder="Filter sessions…"
-              value={search}
-              onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
+              type="date"
+              aria-label="Since date"
+              value={since}
+              onChange={(e) => setSince((e.target as HTMLInputElement).value)}
             />
-          )}
+            {tab === "projects" && (
+              <select
+                aria-label="Attribution level"
+                value={level}
+                onChange={(e) => {
+                  const next = (e.target as HTMLSelectElement).value as "org" | "product" | "repo";
+                  setLevel(next);
+                  if (next === "org") setProjectScope(null);
+                }}
+              >
+                <option value="org">By org</option>
+                <option value="product">By product</option>
+                <option value="repo">By repo</option>
+              </select>
+            )}
+            {tab === "sessions" && (
+              <input
+                type="search"
+                aria-label="Filter sessions"
+                placeholder="Filter sessions…"
+                value={search}
+                onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
+              />
+            )}
           </div>
         </div>
 
@@ -299,17 +327,55 @@ export function App() {
           </div>
         )}
 
-        {tab === "overview" && summary && !loading && <OverviewView data={summary} />}
+        {tab === "overview" && summary && !loading && (
+          <OverviewView
+            data={summary}
+            activeSource={source}
+            onToggleSource={(name) => setSource((prev) => (prev === name ? "" : name))}
+            onFilterFromDay={(day) => jumpToSessions("", day)}
+          />
+        )}
         {tab === "projects" && projects && !loading && (
-          <ProjectsView data={projects} copiedPath={copiedPath} onCopy={copySnippet} />
+          <ProjectsView
+            data={projects}
+            scopePrefix={projectScope}
+            copiedPath={copiedPath}
+            onCopy={copySnippet}
+            onDrill={(rowKey) => {
+              if (dataLevelIsDrillable(projects.level)) {
+                setProjectScope(`${rowKey}/`);
+                setLevel(projects.level === "org" ? "product" : "repo");
+              } else {
+                const parts = rowKey.split("/");
+                jumpToSessions(parts[parts.length - 1] ?? rowKey);
+              }
+            }}
+            onClearScope={() => {
+              setProjectScope(null);
+              setLevel("org");
+            }}
+          />
         )}
         {tab === "sessions" && !loading && (
-          <SessionsView rows={filteredSessions} onOpen={openSession} />
+          <SessionsView
+            rows={filteredSessions}
+            onOpen={openSession}
+            onFilterSource={(name) => setSource((prev) => (prev === name ? "" : name))}
+          />
         )}
         {tab === "bloat" && tools && bloat && audit && !loading && (
           <BloatView tools={tools} bloat={bloat} audit={audit} />
         )}
-        {tab === "roi" && roi && devices && !loading && <RoiView roi={roi} devices={devices} />}
+        {tab === "roi" && roi && devices && !loading && (
+          <RoiView
+            roi={roi}
+            devices={devices}
+            onOpenRepo={(label) => {
+              const parts = label.split("/");
+              jumpToSessions(parts[parts.length - 1] ?? label);
+            }}
+          />
+        )}
       </main>
 
       {detail && <SessionDrawer detail={detail} onClose={() => setDetail(null)} />}
@@ -317,7 +383,24 @@ export function App() {
   );
 }
 
-function OverviewView({ data }: { data: SummaryResp }) {
+function dataLevelIsDrillable(level: string): boolean {
+  return level === "org" || level === "product";
+}
+
+function OverviewView({
+  data,
+  activeSource,
+  onToggleSource,
+  onFilterFromDay,
+}: {
+  data: SummaryResp;
+  activeSource: string;
+  onToggleSource: (name: string) => void;
+  onFilterFromDay: (day: string) => void;
+}) {
+  const [hoveredDay, setHoveredDay] = useState<DailyRow | null>(null);
+  const [pinnedDay, setPinnedDay] = useState<DailyRow | null>(null);
+
   if (data.total_sessions === 0) {
     return (
       <div class="card empty-state">
@@ -330,6 +413,7 @@ function OverviewView({ data }: { data: SummaryResp }) {
   const maxDay = Math.max(...days.map((d) => d.cost_usd), 1);
   const sources = Object.entries(data.by_source).sort((a, b) => b[1].cost_usd - a[1].cost_usd);
   const maxSrc = Math.max(...sources.map((s) => s[1].cost_usd), 1);
+  const activeDay = hoveredDay ?? pinnedDay;
 
   return (
     <>
@@ -360,17 +444,53 @@ function OverviewView({ data }: { data: SummaryResp }) {
 
       <div class="two-col">
         <div class="card">
-          <h2 class="panel-title">Daily spend (last {days.length} active days)</h2>
-          <div class="chart-bars">
-            {days.map((d) => (
-              <div
-                class="bar-col"
-                key={d.key}
-                title={`${d.key}: ${fmtUsd(d.cost_usd)} (${fmtNum(d.sessions)} sessions)`}
-              >
-                <div class="bar-fill" style={`height: ${Math.max(2, (d.cost_usd / maxDay) * 100)}%`} />
-              </div>
-            ))}
+          <div class="panel-head">
+            <h2 class="panel-title">Daily spend (last {days.length} active days)</h2>
+            <div class="panel-head-actions">
+              {activeDay ? (
+                <span class="chart-readout">
+                  <span class="mono">{activeDay.key}</span> · <strong>{fmtUsd(activeDay.cost_usd)}</strong>{" "}
+                  · {fmtNum(activeDay.sessions)} sessions · {fmtNum(activeDay.turns)} turns
+                </span>
+              ) : (
+                <span class="chart-readout">Hover or click a bar to inspect</span>
+              )}
+              {pinnedDay && (
+                <button
+                  type="button"
+                  class="btn btn-compact"
+                  onClick={() => onFilterFromDay(pinnedDay.key)}
+                >
+                  Filter from {pinnedDay.key}
+                </button>
+              )}
+            </div>
+          </div>
+          <div
+            class={activeDay ? "chart-bars has-active" : "chart-bars"}
+            onMouseLeave={() => setHoveredDay(null)}
+          >
+            {days.map((d) => {
+              const isActive = activeDay?.key === d.key;
+              const isPinned = pinnedDay?.key === d.key;
+              return (
+                <button
+                  type="button"
+                  key={d.key}
+                  class={`bar-btn${isActive ? " active" : ""}${isPinned ? " pinned" : ""}`}
+                  aria-label={`${d.key}: ${fmtUsd(d.cost_usd)}, ${fmtNum(d.sessions)} sessions`}
+                  onMouseEnter={() => setHoveredDay(d)}
+                  onFocus={() => setHoveredDay(d)}
+                  onBlur={() => setHoveredDay(null)}
+                  onClick={() => setPinnedDay((prev) => (prev?.key === d.key ? null : d))}
+                >
+                  <div
+                    class="bar-fill"
+                    style={`height: ${Math.max(2, (d.cost_usd / maxDay) * 100)}%`}
+                  />
+                </button>
+              );
+            })}
           </div>
           <div class="chart-axis">
             <span>{days[0]?.key}</span>
@@ -379,64 +499,155 @@ function OverviewView({ data }: { data: SummaryResp }) {
         </div>
         <div class="card">
           <h2 class="panel-title">By agent</h2>
-          {sources.map(([name, s]) => (
-            <div class="source-row" key={name}>
-              <strong>{name}</strong>
-              <div class="meter">
-                <div class="meter-fill chart-1" style={`width: ${(s.cost_usd / maxSrc) * 100}%`} />
-              </div>
-              <span class="num">{fmtUsd(s.cost_usd)}</span>
-            </div>
-          ))}
+          <div class="source-list">
+            {sources.map(([name, s]) => (
+              <button
+                type="button"
+                class={activeSource === name ? "source-row active" : "source-row"}
+                key={name}
+                aria-pressed={activeSource === name}
+                onClick={() => onToggleSource(name)}
+              >
+                <strong>{name}</strong>
+                <div class="meter">
+                  <div class="meter-fill chart-1" style={`width: ${(s.cost_usd / maxSrc) * 100}%`} />
+                </div>
+                <span class="num">{fmtUsd(s.cost_usd)}</span>
+              </button>
+            ))}
+          </div>
         </div>
       </div>
     </>
   );
 }
 
+type ProjectSortKey = "label" | "sessions" | "tokens" | "cost_usd";
+
 function ProjectsView({
   data,
+  scopePrefix,
   copiedPath,
   onCopy,
+  onDrill,
+  onClearScope,
 }: {
   data: ProjectsResp;
+  scopePrefix: string | null;
   copiedPath: string | null;
   onCopy: (p: string) => void;
+  onDrill: (rowKey: string) => void;
+  onClearScope: () => void;
 }) {
+  const [sortKey, setSortKey] = useState<ProjectSortKey>("cost_usd");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+
+  const handleSort = (col: ProjectSortKey) => {
+    const [k, d] = toggleSort(sortKey, sortDir, col, col === "label" ? "asc" : "desc");
+    setSortKey(k);
+    setSortDir(d);
+  };
+
+  const rows = useMemo(() => {
+    const filtered = scopePrefix
+      ? data.rows.filter((r) => r.key.startsWith(scopePrefix))
+      : data.rows;
+    const mul = sortDir === "asc" ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      if (sortKey === "label") return a.label.localeCompare(b.label) * mul;
+      return (a[sortKey] - b[sortKey]) * mul;
+    });
+  }, [data.rows, scopePrefix, sortKey, sortDir]);
+
   return (
     <div class="section-stack">
       <div class="card">
         <div class="panel-head">
-          <h2 class="panel-title">Spend by {data.level}</h2>
+          <div class="panel-head-actions">
+            <h2 class="panel-title">Spend by {data.level}</h2>
+            {scopePrefix && (
+              <button type="button" class="chip" onClick={onClearScope}>
+                {scopePrefix.slice(0, -1)} ×
+              </button>
+            )}
+          </div>
           <span class="badge ok mono">delta={data.reconciliation_delta_usd.toFixed(4)}</span>
         </div>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Name</th>
+                <SortHeader
+                  label="Name"
+                  col="label"
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  onSort={handleSort}
+                />
                 <th>Share</th>
-                <th class="num">Sessions</th>
-                <th class="num">Tokens</th>
-                <th class="num">Cost</th>
+                <SortHeader
+                  label="Sessions"
+                  col="sessions"
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  align="num"
+                  onSort={handleSort}
+                />
+                <SortHeader
+                  label="Tokens"
+                  col="tokens"
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  align="num"
+                  onSort={handleSort}
+                />
+                <SortHeader
+                  label="Cost"
+                  col="cost_usd"
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  align="num"
+                  onSort={handleSort}
+                />
               </tr>
             </thead>
             <tbody>
-              {data.rows.map((r) => (
-                <tr key={r.key}>
-                  <td>{r.label}</td>
-                  <td style="min-width:140px;">
-                    <div class="meter">
-                      <div class="meter-fill chart-1" style={`width: ${Math.max(1, r.share_pct)}%`} />
-                    </div>
-                  </td>
-                  <td class="num">{fmtNum(r.sessions)}</td>
-                  <td class="num">{fmtTok(r.tokens)}</td>
-                  <td class="num">
-                    {fmtUsd(r.cost_usd)} ({r.share_pct.toFixed(1)}%)
-                  </td>
-                </tr>
-              ))}
+              {rows.map((r) => {
+                const drillable = !r.key.startsWith("unmapped");
+                return (
+                  <tr
+                    key={r.key}
+                    class={drillable ? "clickable" : undefined}
+                    tabIndex={drillable ? 0 : undefined}
+                    onClick={drillable ? () => onDrill(r.key) : undefined}
+                    onKeyDown={
+                      drillable
+                        ? (e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              onDrill(r.key);
+                            }
+                          }
+                        : undefined
+                    }
+                  >
+                    <td>{r.label}</td>
+                    <td style="min-width:140px;">
+                      <div class="meter">
+                        <div
+                          class="meter-fill chart-1"
+                          style={`width: ${Math.max(1, r.share_pct)}%`}
+                        />
+                      </div>
+                    </td>
+                    <td class="num">{fmtNum(r.sessions)}</td>
+                    <td class="num">{fmtTok(r.tokens)}</td>
+                    <td class="num">
+                      {fmtUsd(r.cost_usd)} ({r.share_pct.toFixed(1)}%)
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -474,7 +685,42 @@ function ProjectsView({
   );
 }
 
-function SessionsView({ rows, onOpen }: { rows: SessionRow[]; onOpen: (k: string) => void }) {
+type SessionSortKey = "project" | "source" | "duration_active_ms" | "cost_usd";
+
+function SessionsView({
+  rows,
+  onOpen,
+  onFilterSource,
+}: {
+  rows: SessionRow[];
+  onOpen: (k: string) => void;
+  onFilterSource: (source: string) => void;
+}) {
+  const [sortKey, setSortKey] = useState<SessionSortKey>("cost_usd");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+
+  const handleSort = (col: SessionSortKey) => {
+    const [k, d] = toggleSort(
+      sortKey,
+      sortDir,
+      col,
+      col === "project" || col === "source" ? "asc" : "desc",
+    );
+    setSortKey(k);
+    setSortDir(d);
+  };
+
+  const sorted = useMemo(() => {
+    const mul = sortDir === "asc" ? 1 : -1;
+    return [...rows].sort((a, b) => {
+      if (sortKey === "project") {
+        return `${a.org}/${a.product}`.localeCompare(`${b.org}/${b.product}`) * mul;
+      }
+      if (sortKey === "source") return a.source.localeCompare(b.source) * mul;
+      return (a[sortKey] - b[sortKey]) * mul;
+    });
+  }, [rows, sortKey, sortDir]);
+
   if (rows.length === 0) {
     return <div class="card empty-state">No sessions match this search.</div>;
   }
@@ -485,15 +731,41 @@ function SessionsView({ rows, onOpen }: { rows: SessionRow[]; onOpen: (k: string
         <table>
           <thead>
             <tr>
-              <th>Project</th>
-              <th>Agent</th>
+              <SortHeader
+                label="Project"
+                col="project"
+                sortKey={sortKey}
+                sortDir={sortDir}
+                onSort={handleSort}
+              />
+              <SortHeader
+                label="Agent"
+                col="source"
+                sortKey={sortKey}
+                sortDir={sortDir}
+                onSort={handleSort}
+              />
               <th>Device</th>
-              <th class="num">Active</th>
-              <th class="num">Cost</th>
+              <SortHeader
+                label="Active"
+                col="duration_active_ms"
+                sortKey={sortKey}
+                sortDir={sortDir}
+                align="num"
+                onSort={handleSort}
+              />
+              <SortHeader
+                label="Cost"
+                col="cost_usd"
+                sortKey={sortKey}
+                sortDir={sortDir}
+                align="num"
+                onSort={handleSort}
+              />
             </tr>
           </thead>
           <tbody>
-            {rows.map((s) => (
+            {sorted.map((s) => (
               <tr
                 class="clickable"
                 key={s.session_key}
@@ -513,7 +785,16 @@ function SessionsView({ rows, onOpen }: { rows: SessionRow[]; onOpen: (k: string
                   <div class="mono muted">{s.cwd ?? s.session_key}</div>
                 </td>
                 <td>
-                  <span class="badge">{s.source}</span>
+                  <button
+                    type="button"
+                    class="badge"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onFilterSource(s.source);
+                    }}
+                  >
+                    {s.source}
+                  </button>
                 </td>
                 <td class="muted">{s.device_id}</td>
                 <td class="num">{fmtNum(s.duration_active_ms / 3_600_000, 1)}h</td>
@@ -527,6 +808,8 @@ function SessionsView({ rows, onOpen }: { rows: SessionRow[]; onOpen: (k: string
   );
 }
 
+type BloatSortKey = "category" | "calls" | "injected_mb" | "attributed_bloat_usd";
+
 function BloatView({
   tools,
   bloat,
@@ -536,10 +819,43 @@ function BloatView({
   bloat: BloatResp;
   audit: AuditResp;
 }) {
+  const [hoveredSeg, setHoveredSeg] = useState<BloatSegment | null>(null);
+  const [pinnedSeg, setPinnedSeg] = useState<BloatSegment | null>(null);
+  const [sortKey, setSortKey] = useState<BloatSortKey>("attributed_bloat_usd");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [expandedCat, setExpandedCat] = useState<string | null>(null);
+
   const denom = Math.max(bloat.total_cost_usd, 1e-9);
   const gPct = (bloat.direct_gen_usd / denom) * 100;
   const bPct = (bloat.baseline_ctx_usd / denom) * 100;
   const tPct = (bloat.attributed_tool_bloat_usd / denom) * 100;
+  const activeSeg = hoveredSeg ?? pinnedSeg;
+
+  const toolByCat = useMemo(() => {
+    const map = new Map<string, ToolsResp["categories"][number]>();
+    for (const c of tools.categories) map.set(c.category, c);
+    return map;
+  }, [tools.categories]);
+
+  const handleSort = (col: BloatSortKey) => {
+    const [k, d] = toggleSort(sortKey, sortDir, col, col === "category" ? "asc" : "desc");
+    setSortKey(k);
+    setSortDir(d);
+  };
+
+  const categories = useMemo(() => {
+    const mul = sortDir === "asc" ? 1 : -1;
+    return [...bloat.by_category].sort((a, b) => {
+      if (sortKey === "category") return a.category.localeCompare(b.category) * mul;
+      return (a[sortKey] - b[sortKey]) * mul;
+    });
+  }, [bloat.by_category, sortKey, sortDir]);
+
+  const segments: { id: BloatSegment; label: string; usd: number; pct: number; color: string }[] = [
+    { id: "gen", label: "Generation", usd: bloat.direct_gen_usd, pct: gPct, color: "var(--wc-chart-1)" },
+    { id: "base", label: "Baseline ctx", usd: bloat.baseline_ctx_usd, pct: bPct, color: "var(--wc-chart-3)" },
+    { id: "tool", label: "Tool bloat", usd: bloat.attributed_tool_bloat_usd, pct: tPct, color: "var(--wc-chart-2)" },
+  ];
 
   return (
     <div class="section-stack">
@@ -548,33 +864,36 @@ function BloatView({
           <h2 class="panel-title">Causal context cost decomposition</h2>
           <span class="badge ok mono">delta={bloat.conservation_delta_usd.toFixed(4)}</span>
         </div>
-        <div class="stack-bar">
-          <div
-            style={`width:${gPct}%; background:var(--wc-chart-1);`}
-            title={`Generation: ${fmtUsd(bloat.direct_gen_usd)}`}
-          />
-          <div
-            style={`width:${bPct}%; background:var(--wc-chart-3);`}
-            title={`Baseline context: ${fmtUsd(bloat.baseline_ctx_usd)}`}
-          />
-          <div
-            style={`width:${tPct}%; background:var(--wc-chart-2);`}
-            title={`Tool bloat: ${fmtUsd(bloat.attributed_tool_bloat_usd)}`}
-          />
+        <div
+          class={activeSeg ? "stack-bar has-active" : "stack-bar"}
+          onMouseLeave={() => setHoveredSeg(null)}
+        >
+          {segments.map((seg) => (
+            <button
+              type="button"
+              key={seg.id}
+              class={activeSeg === seg.id ? "stack-seg active" : "stack-seg"}
+              style={`width:${seg.pct}%; background:${seg.color};`}
+              aria-label={`${seg.label}: ${fmtUsd(seg.usd)} (${seg.pct.toFixed(1)}%)`}
+              onMouseEnter={() => setHoveredSeg(seg.id)}
+              onClick={() => setPinnedSeg((prev) => (prev === seg.id ? null : seg.id))}
+            />
+          ))}
         </div>
-        <div class="legend">
-          <span class="legend-item">
-            <span class="swatch" style="background:var(--wc-chart-1);" />
-            Generation: <strong>{fmtUsd(bloat.direct_gen_usd)}</strong> ({gPct.toFixed(1)}%)
-          </span>
-          <span class="legend-item">
-            <span class="swatch" style="background:var(--wc-chart-3);" />
-            Baseline ctx: <strong>{fmtUsd(bloat.baseline_ctx_usd)}</strong> ({bPct.toFixed(1)}%)
-          </span>
-          <span class="legend-item">
-            <span class="swatch" style="background:var(--wc-chart-2);" />
-            Tool bloat: <strong>{fmtUsd(bloat.attributed_tool_bloat_usd)}</strong> ({tPct.toFixed(1)}%)
-          </span>
+        <div class="legend" onMouseLeave={() => setHoveredSeg(null)}>
+          {segments.map((seg) => (
+            <button
+              type="button"
+              key={seg.id}
+              class={activeSeg === seg.id ? "legend-btn active" : "legend-btn"}
+              aria-pressed={pinnedSeg === seg.id}
+              onMouseEnter={() => setHoveredSeg(seg.id)}
+              onClick={() => setPinnedSeg((prev) => (prev === seg.id ? null : seg.id))}
+            >
+              <span class="swatch" style={`background:${seg.color};`} />
+              {seg.label}: <strong>{fmtUsd(seg.usd)}</strong> ({seg.pct.toFixed(1)}%)
+            </button>
+          ))}
         </div>
         <div class="muted" style="font-size:13px; margin-top:12px;">
           Pure CI polling / log reading / sleep waits (direct turn share):{" "}
@@ -590,21 +909,96 @@ function BloatView({
             <table>
               <thead>
                 <tr>
-                  <th>Category</th>
-                  <th class="num">Calls</th>
-                  <th class="num">MB</th>
-                  <th class="num">Bloat USD</th>
+                  <SortHeader
+                    label="Category"
+                    col="category"
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    onSort={handleSort}
+                  />
+                  <SortHeader
+                    label="Calls"
+                    col="calls"
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    align="num"
+                    onSort={handleSort}
+                  />
+                  <SortHeader
+                    label="MB"
+                    col="injected_mb"
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    align="num"
+                    onSort={handleSort}
+                  />
+                  <SortHeader
+                    label="Bloat USD"
+                    col="attributed_bloat_usd"
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    align="num"
+                    onSort={handleSort}
+                  />
                 </tr>
               </thead>
               <tbody>
-                {bloat.by_category.map((c) => (
-                  <tr key={c.category}>
-                    <td class="mono">{c.category}</td>
-                    <td class="num">{fmtNum(c.calls)}</td>
-                    <td class="num">{fmtNum(c.injected_mb, 1)}</td>
-                    <td class="num">{fmtUsd(c.attributed_bloat_usd)}</td>
-                  </tr>
-                ))}
+                {categories.map((c) => {
+                  const open = expandedCat === c.category;
+                  const meta = toolByCat.get(c.category);
+                  return (
+                    <>
+                      <tr
+                        key={c.category}
+                        class={open ? "clickable row-expanded" : "clickable"}
+                        tabIndex={0}
+                        aria-expanded={open}
+                        onClick={() => setExpandedCat((prev) => (prev === c.category ? null : c.category))}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setExpandedCat((prev) => (prev === c.category ? null : c.category));
+                          }
+                        }}
+                      >
+                        <td class="mono">{c.category}</td>
+                        <td class="num">{fmtNum(c.calls)}</td>
+                        <td class="num">{fmtNum(c.injected_mb, 1)}</td>
+                        <td class="num">{fmtUsd(c.attributed_bloat_usd)}</td>
+                      </tr>
+                      {open && (
+                        <tr key={`${c.category}-detail`} class="detail-row">
+                          <td colSpan={4}>
+                            <div class="detail-strip">
+                              <div class="detail-kv">
+                                <span>Avg bloat / call</span>
+                                <strong>{fmtUsd(c.avg_bloat_per_call_usd)}</strong>
+                              </div>
+                              <div class="detail-kv">
+                                <span>Direct turn share</span>
+                                <strong>
+                                  {meta ? `${fmtUsd(meta.cost_usd)} (${meta.share_pct.toFixed(1)}%)` : "—"}
+                                </strong>
+                              </div>
+                              <div class="detail-kv">
+                                <span>Error rate</span>
+                                <strong>{meta ? `${meta.error_rate_pct.toFixed(1)}%` : "—"}</strong>
+                              </div>
+                              <div class="detail-kv">
+                                <span>Duration</span>
+                                <strong>{meta ? `${fmtNum(meta.duration_hours, 1)}h` : "—"}</strong>
+                              </div>
+                              <div class="detail-kv">
+                                <span>Image payload</span>
+                                <strong>{meta ? `${fmtNum(meta.image_mb, 1)} MB` : "—"}</strong>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -637,7 +1031,39 @@ function BloatView({
   );
 }
 
-function RoiView({ roi, devices }: { roi: RoiResp; devices: DevicesResp }) {
+type RoiSortKey = "repo_label" | "spend_usd" | "commits" | "cost_per_commit" | "cost_per_100_loc";
+
+function RoiView({
+  roi,
+  devices,
+  onOpenRepo,
+}: {
+  roi: RoiResp;
+  devices: DevicesResp;
+  onOpenRepo: (repoLabel: string) => void;
+}) {
+  const [sortKey, setSortKey] = useState<RoiSortKey>("spend_usd");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+
+  const handleSort = (col: RoiSortKey) => {
+    const [k, d] = toggleSort(sortKey, sortDir, col, col === "repo_label" ? "asc" : "desc");
+    setSortKey(k);
+    setSortDir(d);
+  };
+
+  const rows = useMemo(() => {
+    const mul = sortDir === "asc" ? 1 : -1;
+    return [...roi.rows].sort((a, b) => {
+      if (sortKey === "repo_label") return a.repo_label.localeCompare(b.repo_label) * mul;
+      const av = a[sortKey];
+      const bv = b[sortKey];
+      if (av === null && bv === null) return 0;
+      if (av === null) return 1;
+      if (bv === null) return -1;
+      return (av - bv) * mul;
+    });
+  }, [roi.rows, sortKey, sortDir]);
+
   return (
     <div class="section-stack">
       <div class="card">
@@ -651,16 +1077,61 @@ function RoiView({ roi, devices }: { roi: RoiResp; devices: DevicesResp }) {
             <table>
               <thead>
                 <tr>
-                  <th>Repo</th>
-                  <th class="num">Spend</th>
-                  <th class="num">Commits</th>
-                  <th class="num">$/Commit</th>
-                  <th class="num">$/100 LOC</th>
+                  <SortHeader
+                    label="Repo"
+                    col="repo_label"
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    onSort={handleSort}
+                  />
+                  <SortHeader
+                    label="Spend"
+                    col="spend_usd"
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    align="num"
+                    onSort={handleSort}
+                  />
+                  <SortHeader
+                    label="Commits"
+                    col="commits"
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    align="num"
+                    onSort={handleSort}
+                  />
+                  <SortHeader
+                    label="$/Commit"
+                    col="cost_per_commit"
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    align="num"
+                    onSort={handleSort}
+                  />
+                  <SortHeader
+                    label="$/100 LOC"
+                    col="cost_per_100_loc"
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    align="num"
+                    onSort={handleSort}
+                  />
                 </tr>
               </thead>
               <tbody>
-                {roi.rows.slice(0, 30).map((r) => (
-                  <tr key={r.repo_label}>
+                {rows.slice(0, 30).map((r) => (
+                  <tr
+                    key={r.repo_label}
+                    class="clickable"
+                    tabIndex={0}
+                    onClick={() => onOpenRepo(r.repo_label)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onOpenRepo(r.repo_label);
+                      }
+                    }}
+                  >
                     <td class="mono">{r.repo_label}</td>
                     <td class="num">{fmtUsd(r.spend_usd)}</td>
                     <td class="num">{fmtNum(r.commits)}</td>
@@ -726,6 +1197,7 @@ interface TurnEntry {
 
 function SessionDrawer({ detail, onClose }: { detail: SessionDetailResp; onClose: () => void }) {
   const [mode, setMode] = useState<DrawerMode>("timeline");
+  const [expandedTurnId, setExpandedTurnId] = useState<string | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -734,6 +1206,16 @@ function SessionDrawer({ detail, onClose }: { detail: SessionDetailResp; onClose
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  const toolsByTurn = useMemo(() => {
+    const map = new Map<string, SessionDetailResp["tool_calls"]>();
+    for (const tc of detail.tool_calls) {
+      const list = map.get(tc.turn_id);
+      if (list) list.push(tc);
+      else map.set(tc.turn_id, [tc]);
+    }
+    return map;
+  }, [detail.tool_calls]);
 
   const analysis = useMemo(() => {
     const entries: TurnEntry[] = [];
@@ -875,26 +1357,86 @@ function SessionDrawer({ detail, onClose }: { detail: SessionDetailResp; onClose
               </tr>
             </thead>
             <tbody>
-              {displayed.map(({ idx, turn, ctx, compacted }) => (
-                <tr key={`${turn.turn_id}-${idx}`} class={compacted ? "row-compact" : ""}>
-                  <td class="num muted">{fmtNum(idx + 1)}</td>
-                  <td class="mono">
-                    {turn.model} {compacted && <span class="badge warning">compact</span>}
-                  </td>
-                  <td>
-                    <div class="ctx-cell">
-                      <div class="meter">
-                        <div
-                          class={`meter-fill ${compacted ? "chart-2" : "chart-6"}`}
-                          style={`width:${ctx > 0 ? Math.max(3, (ctx / visibleMaxCtx) * 100) : 0}%`}
-                        />
-                      </div>
-                      <span class="ctx-tok">{fmtTok(ctx)}</span>
-                    </div>
-                  </td>
-                  <td class="num">{fmtUsd(turn.cost_usd)}</td>
-                </tr>
-              ))}
+              {displayed.map(({ idx, turn, ctx, compacted }) => {
+                const calls = toolsByTurn.get(turn.turn_id) ?? [];
+                const expandable = calls.length > 0;
+                const open = expandable && expandedTurnId === turn.turn_id;
+                const rowClass = `${compacted ? "row-compact" : ""}${expandable ? " clickable" : ""}${open ? " row-expanded" : ""}`.trim();
+                return (
+                  <>
+                    <tr
+                      key={`${turn.turn_id}-${idx}`}
+                      class={rowClass || undefined}
+                      tabIndex={expandable ? 0 : undefined}
+                      aria-expanded={expandable ? open : undefined}
+                      onClick={
+                        expandable
+                          ? () => setExpandedTurnId((prev) => (prev === turn.turn_id ? null : turn.turn_id))
+                          : undefined
+                      }
+                      onKeyDown={
+                        expandable
+                          ? (e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setExpandedTurnId((prev) =>
+                                  prev === turn.turn_id ? null : turn.turn_id,
+                                );
+                              }
+                            }
+                          : undefined
+                      }
+                    >
+                      <td class="num muted">{fmtNum(idx + 1)}</td>
+                      <td class="mono">
+                        {turn.model}{" "}
+                        {compacted && <span class="badge warning">compact</span>}{" "}
+                        {expandable && (
+                          <span class="badge">
+                            {calls.length} {calls.length === 1 ? "tool" : "tools"}
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        <div class="ctx-cell">
+                          <div class="meter">
+                            <div
+                              class={`meter-fill ${compacted ? "chart-2" : "chart-6"}`}
+                              style={`width:${ctx > 0 ? Math.max(3, (ctx / visibleMaxCtx) * 100) : 0}%`}
+                            />
+                          </div>
+                          <span class="ctx-tok">{fmtTok(ctx)}</span>
+                        </div>
+                      </td>
+                      <td class="num">{fmtUsd(turn.cost_usd)}</td>
+                    </tr>
+                    {open && (
+                      <tr key={`${turn.turn_id}-${idx}-tools`} class="detail-row">
+                        <td colSpan={4}>
+                          <div class="tool-call-list">
+                            {calls.map((tc) => (
+                              <div class="tool-call-item" key={tc.call_id}>
+                                <span class="mono">
+                                  <strong>{tc.tool_name}</strong>{" "}
+                                  <span class="muted">· {tc.category}</span>
+                                </span>
+                                <span class="muted">
+                                  {fmtBytes(tc.output_bytes)}
+                                  {tc.image_bytes > 0 ? ` + ${fmtBytes(tc.image_bytes)} img` : ""}
+                                </span>
+                                <span class="muted">{fmtMs(tc.duration_ms)}</span>
+                                <span>
+                                  {tc.is_error && <span class="badge critical">error</span>}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </>
+                );
+              })}
             </tbody>
           </table>
         </div>
