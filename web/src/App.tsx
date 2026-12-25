@@ -20,11 +20,14 @@ import {
 import {
   CHART_COLORS,
   ContextSawtoothChart,
+  DailySpendChart,
   RoiScatterChart,
   SunburstChart,
   SunburstNode,
   TreemapChart,
   TreemapNode,
+  fmtLongDate,
+  fmtShortDate,
 } from "./charts";
 import {
   IconAlertTriangle,
@@ -82,63 +85,6 @@ const RANGE_PRESETS: { label: string; days: number | null }[] = [
   { label: "All", days: null },
 ];
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-function niceAxisScale(maxVal: number): { ceiling: number; ticks: number[] } {
-  if (!(maxVal > 0)) {
-    return { ceiling: 1, ticks: [1, 0.5, 0] };
-  }
-  const targetSteps = 3;
-  const rough = maxVal / targetSteps;
-  const mag = 10 ** Math.floor(Math.log10(rough));
-  const norm = rough / mag;
-  const stepNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
-  const step = stepNorm * mag;
-  const ceiling = Math.ceil(maxVal / step) * step;
-  const ticks: number[] = [];
-  for (let v = ceiling; v > step * 0.1; v -= step) {
-    ticks.push(Math.round(v * 100) / 100);
-  }
-  ticks.push(0);
-  return { ceiling, ticks };
-}
-
-function fmtUsdAxis(n: number): string {
-  if (n === 0) return "$0";
-  if (n >= 1000) {
-    const k = n / 1000;
-    return `$${Number.isInteger(k) ? k.toFixed(0) : k.toFixed(1)}K`;
-  }
-  if (n < 10) return `$${n.toFixed(2).replace(/\.00$/, "")}`;
-  return `$${Math.round(n)}`;
-}
-
-function fmtShortDate(iso: string): string {
-  const parts = iso.split("-");
-  if (parts.length !== 3) return iso;
-  const month = MONTHS[Number(parts[1]) - 1];
-  const day = Number(parts[2]);
-  if (!month || Number.isNaN(day)) return iso;
-  return `${month} ${day}`;
-}
-
-function pickXTicks(days: DailyRow[]): { idx: number; label: string }[] {
-  if (days.length === 0) return [];
-  if (days.length <= 5) {
-    return days.map((d, idx) => ({ idx, label: fmtShortDate(d.key) }));
-  }
-  const count = 5;
-  const seen = new Set<number>();
-  const out: { idx: number; label: string }[] = [];
-  for (let i = 0; i < count; i++) {
-    const idx = Math.round((i * (days.length - 1)) / (count - 1));
-    if (seen.has(idx)) continue;
-    seen.add(idx);
-    out.push({ idx, label: fmtShortDate(days[idx].key) });
-  }
-  return out;
-}
-
 function dateDaysAgo(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() - (days - 1));
@@ -193,6 +139,7 @@ export function App() {
   const [tab, setTab] = useState<Tab>("overview");
   const [source, setSource] = useState("");
   const [since, setSince] = useState("");
+  const [until, setUntil] = useState("");
   const [level, setLevel] = useState<"org" | "product" | "repo">("org");
   const [projectScope, setProjectScope] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -230,9 +177,10 @@ export function App() {
     const p = new URLSearchParams();
     if (source) p.set("source", source);
     if (since) p.set("since", since);
+    if (until) p.set("until", until);
     const s = p.toString();
     return s ? `?${s}` : "";
-  }, [source, since]);
+  }, [source, since, until]);
 
   function recordOrgLabels(orgsResp: ProjectsResp) {
     setOrgLabels((prev) => {
@@ -429,21 +377,23 @@ export function App() {
     setTimeout(() => setCopiedPath(null), 1800);
   }
 
-  function jumpToSessions(query: string, sinceDate?: string) {
+  function jumpToSessions(query: string, sinceDate?: string, untilDate?: string) {
     setSearch(query);
     if (sinceDate !== undefined) setSince(sinceDate);
+    if (untilDate !== undefined) setUntil(untilDate);
     setDetailExpanded(false);
     setPaneDismissed(false);
     setTab("sessions");
   }
 
   const activePreset = useMemo(() => {
+    if (until) return null;
     if (!since) return "All";
     for (const p of RANGE_PRESETS) {
       if (p.days !== null && dateDaysAgo(p.days) === since) return p.label;
     }
     return null;
-  }, [since]);
+  }, [since, until]);
 
   const filteredSessions = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -527,12 +477,33 @@ export function App() {
                   type="button"
                   aria-pressed={activePreset === p.label}
                   class={activePreset === p.label ? "active" : ""}
-                  onClick={() => setSince(p.days === null ? "" : dateDaysAgo(p.days))}
+                  onClick={() => {
+                    setSince(p.days === null ? "" : dateDaysAgo(p.days));
+                    setUntil("");
+                  }}
                 >
                   {p.label}
                 </button>
               ))}
             </div>
+            {since && until && (
+              <button
+                type="button"
+                class="filter-chip"
+                aria-label="Clear date range filter"
+                onClick={() => {
+                  setSince("");
+                  setUntil("");
+                }}
+              >
+                <span>
+                  {since === until
+                    ? fmtLongDate(since)
+                    : `${fmtShortDate(since)} – ${fmtShortDate(until)}`}
+                </span>
+                <IconX size={13} />
+              </button>
+            )}
             <select
               aria-label="Filter by agent"
               value={source}
@@ -551,7 +522,10 @@ export function App() {
               type="date"
               aria-label="Since date"
               value={since}
-              onChange={(e) => setSince((e.target as HTMLInputElement).value)}
+              onChange={(e) => {
+                setSince((e.target as HTMLInputElement).value);
+                setUntil("");
+              }}
             />
             {tab === "projects" && (
               <select
@@ -601,8 +575,9 @@ export function App() {
             orgs={overviewOrgs}
             products={overviewProducts}
             activeSource={source}
+            globalSince={since}
             onToggleSource={(name) => setSource((prev) => (prev === name ? "" : name))}
-            onFilterFromDay={(day) => jumpToSessions("", day)}
+            onOpenDay={(s, u) => jumpToSessions("", s, u)}
             onDrillProject={(orgKey, productKey) => {
               if (productKey) {
                 setProjectScope(`${productKey}/`);
@@ -698,21 +673,20 @@ function OverviewView({
   orgs,
   products,
   activeSource,
+  globalSince,
   onToggleSource,
-  onFilterFromDay,
+  onOpenDay,
   onDrillProject,
 }: {
   data: SummaryResp;
   orgs: ProjectsResp | null;
   products: ProjectsResp | null;
   activeSource: string;
+  globalSince: string;
   onToggleSource: (name: string) => void;
-  onFilterFromDay: (day: string) => void;
+  onOpenDay: (since: string, until: string) => void;
   onDrillProject: (orgKey: string, productKey?: string) => void;
 }) {
-  const [hoveredDay, setHoveredDay] = useState<DailyRow | null>(null);
-  const [pinnedDay, setPinnedDay] = useState<DailyRow | null>(null);
-  const [activeDaysLimit, setActiveDaysLimit] = useState<"14" | "30" | "60" | "all">("30");
 
   const orgLabels = useMemo(() => {
     const map = new Map<string, string>();
@@ -782,17 +756,8 @@ function OverviewView({
       </div>
     );
   }
-  const days = useMemo(() => {
-    const sorted = [...data.daily];
-    const sliced = activeDaysLimit === "all" ? sorted : sorted.slice(0, Number(activeDaysLimit));
-    return sliced.reverse();
-  }, [data.daily, activeDaysLimit]);
-  const maxDay = Math.max(...days.map((d) => d.cost_usd), 0);
-  const yScale = niceAxisScale(maxDay);
-  const xTicks = pickXTicks(days);
   const sources = Object.entries(data.by_source).sort((a, b) => b[1].cost_usd - a[1].cost_usd);
   const maxSrc = Math.max(...sources.map((s) => s[1].cost_usd), 1);
-  const activeDay = hoveredDay ?? pinnedDay;
 
   return (
     <>
@@ -850,106 +815,11 @@ function OverviewView({
       </div>
 
       <div class="two-col">
-        <div class="card daily-card">
-          <div class="panel-head">
-            <h2 class="panel-title">Daily spend</h2>
-            <select
-              class="pane-sort"
-              aria-label="Active days"
-              value={activeDaysLimit}
-              onChange={(e) => {
-                setActiveDaysLimit((e.target as HTMLSelectElement).value as "14" | "30" | "60" | "all");
-                setHoveredDay(null);
-                setPinnedDay(null);
-              }}
-            >
-              <option value="14">14 active days</option>
-              <option value="30">30 active days</option>
-              <option value="60">60 active days</option>
-              <option value="all">All active days</option>
-            </select>
-          </div>
-          {activeDay && (
-            <div class="daily-readout-row">
-              <span class="chart-readout">
-                <span class="mono">{activeDay.key}</span> · <strong>{fmtUsd(activeDay.cost_usd)}</strong>{" "}
-                · {fmtNum(activeDay.sessions)} sessions · {fmtNum(activeDay.turns)} turns
-              </span>
-              {pinnedDay && (
-                <button
-                  type="button"
-                  class="btn btn-compact"
-                  onClick={() => onFilterFromDay(pinnedDay.key)}
-                >
-                  <span>Filter from {pinnedDay.key}</span>
-                  <IconArrowRight size={14} />
-                </button>
-              )}
-            </div>
-          )}
-          <div class="chart-frame">
-            <div class="chart-y" aria-hidden="true">
-              {yScale.ticks.map((tick) => (
-                <span key={tick}>{fmtUsdAxis(tick)}</span>
-              ))}
-            </div>
-            <div class="chart-area">
-              <div class="chart-grid" aria-hidden="true">
-                {yScale.ticks.map((tick) => (
-                  <div
-                    key={tick}
-                    class={tick === 0 ? "chart-grid-line baseline" : "chart-grid-line"}
-                    style={`bottom: ${(tick / yScale.ceiling) * 100}%`}
-                  />
-                ))}
-              </div>
-              <div
-                class={`chart-bars${days.length > 45 ? " dense" : ""}${activeDay ? " has-active" : ""}`}
-                onMouseLeave={() => setHoveredDay(null)}
-              >
-                {days.map((d) => {
-                  const isActive = activeDay?.key === d.key;
-                  const isPinned = pinnedDay?.key === d.key;
-                  const pct = yScale.ceiling > 0 ? (d.cost_usd / yScale.ceiling) * 100 : 0;
-                  return (
-                    <button
-                      type="button"
-                      key={d.key}
-                      class={`bar-btn${isActive ? " active" : ""}${isPinned ? " pinned" : ""}`}
-                      aria-label={`${d.key}: ${fmtUsd(d.cost_usd)}, ${fmtNum(d.sessions)} sessions`}
-                      onMouseEnter={() => setHoveredDay(d)}
-                      onFocus={() => setHoveredDay(d)}
-                      onBlur={() => setHoveredDay(null)}
-                      onClick={() => setPinnedDay((prev) => (prev?.key === d.key ? null : d))}
-                    >
-                      <div
-                        class="bar-fill"
-                        style={`height: ${d.cost_usd > 0 ? Math.max(1.5, pct) : 0}%`}
-                      />
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <div aria-hidden="true" />
-            <div class="chart-x" aria-hidden="true">
-              {xTicks.map((t, i) => {
-                const isFirst = i === 0;
-                const isLast = i === xTicks.length - 1;
-                const posStyle = isFirst
-                  ? "left: 0;"
-                  : isLast
-                    ? "right: 0;"
-                    : `left: ${((t.idx + 0.5) / days.length) * 100}%; transform: translateX(-50%);`;
-                return (
-                  <span key={t.idx} class="chart-x-tick" style={posStyle}>
-                    {t.label}
-                  </span>
-                );
-              })}
-            </div>
-          </div>
-        </div>
+        <DailySpendChart
+          daily={data.daily}
+          globalSince={globalSince}
+          onOpenDay={onOpenDay}
+        />
         <div class="card">
           <h2 class="panel-title">By agent</h2>
           <div class="source-list">
