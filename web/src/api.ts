@@ -174,6 +174,12 @@ export async function getJson<T>(path: string): Promise<T> {
 export const fmtUsd = (n: number) =>
   "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+export const fmtNum = (n: number, decimals = 0) =>
+  n.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+
 export const fmtTok = (n: number) => {
   if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
