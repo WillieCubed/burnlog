@@ -1,19 +1,24 @@
+import argparse
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from burnlog import cli
 from burnlog.common import parse_duration_seconds
+from burnlog.manifest import Manifest
 from burnlog.setup import discover_repos_for_init, render_toml_manifest
+from burnlog.validate import META_SCHEMA_VERSION, compute_config_hash
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
 EXAMPLE_MANIFEST = os.path.join(ROOT, "projects.example.toml")
 
 
 class CliTests(unittest.TestCase):
-    def _run(self, *args):
+    def _run(self, *args, check=True):
         env = dict(os.environ)
         env["PYTHONPATH"] = os.path.join(ROOT, "src")
         return subprocess.run(
@@ -21,7 +26,7 @@ class CliTests(unittest.TestCase):
             capture_output=True,
             text=True,
             env=env,
-            check=True,
+            check=check,
         )
 
     def test_parse_duration_seconds(self):
@@ -44,7 +49,7 @@ class CliTests(unittest.TestCase):
             self.assertIn("[orgs.acme]", text)
             self.assertIn('repo = "widget"', text)
 
-    def test_doctor_json_reports_missing_files(self):
+    def test_doctor_json_reports_missing_files_and_zstd_stdlib(self):
         with tempfile.TemporaryDirectory() as td:
             proc = self._run(
                 "--manifest", os.path.join(td, "missing-projects.toml"),
@@ -54,7 +59,34 @@ class CliTests(unittest.TestCase):
             payload = json.loads(proc.stdout)
             self.assertFalse(payload["manifest_exists"])
             self.assertFalse(payload["devices_exists"])
+            self.assertIn("zstd_stdlib", payload)
             self.assertTrue(any("Missing manifest" in w for w in payload["warnings"]))
+
+    def test_tools_rejects_remote_device(self):
+        with tempfile.TemporaryDirectory() as td:
+            devices_p = os.path.join(td, "devices.toml")
+            with open(devices_p, "w") as handle:
+                handle.write(
+                    f'cache_dir = "{td}"\n\n'
+                    '[[devices]]\nname = "laptop"\nssh_host = "laptop.example"\nlocal = false\n'
+                )
+            proc = self._run(
+                "--manifest", EXAMPLE_MANIFEST,
+                "--devices", devices_p,
+                "tools", "--device", "laptop",
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("remote", proc.stderr.lower())
+
+    def test_hours_refresh_syncs_report_cache(self):
+        args = argparse.Namespace(devices="d.toml", manifest="p.toml", refresh=True, max_age="", format="json")
+        with patch("burnlog.cli.ensure_report_cache", return_value=([], {}, "/tmp", [])) as mock_rep, patch(
+            "burnlog.cli.ensure_hours_cache", return_value={}
+        ) as mock_hrs, patch("burnlog.cli.compute_hours", return_value={}), patch("burnlog.cli.render_hours"):
+            cli._cmd_hours(args)
+        mock_rep.assert_called_once_with("d.toml", "p.toml", refresh=True, max_age_secs=None)
+        mock_hrs.assert_called_once_with([], "/tmp", refresh=True, max_age_secs=None)
 
     def test_top_and_hours_json_from_cached_fixtures(self):
         with tempfile.TemporaryDirectory() as td:
@@ -64,13 +96,18 @@ class CliTests(unittest.TestCase):
             os.makedirs(cache_dir)
             with open(EXAMPLE_MANIFEST) as src, open(manifest_p, "w") as dst:
                 dst.write(src.read())
+            cfg_hash = compute_config_hash(Manifest(manifest_p).meta_collector_config())
             with open(devices_p, "w") as handle:
                 handle.write(f'cache_dir = "{cache_dir}"\n\n[[devices]]\nname = "dev1"\nlocal = true\n')
-            home = os.path.expanduser("~")
             with open(os.path.join(cache_dir, "dev1-ccusage.json"), "w") as handle:
                 json.dump({"session": [{"agent": "claude", "period": "s1", "totalCost": 42.5, "totalTokens": 5000, "modelsUsed": ["m1"], "metadata": {"lastActivity": "2026-10-05T00:00:00Z"}}], "totals": {}}, handle)
             with open(os.path.join(cache_dir, "dev1-meta.json"), "w") as handle:
-                json.dump({"claude": {"s1": {"cwd": f"{home}/Projects/acme/widget-web", "project_dir": "", "is_subagent": False}}}, handle)
+                json.dump({
+                    "schema_version": META_SCHEMA_VERSION,
+                    "config_hash": cfg_hash,
+                    "claude": {"s1": {"cwd": "~/Projects/acme/widget-web", "project_dir": "", "is_subagent": False}},
+                    "codex": {},
+                }, handle)
             with open(os.path.join(cache_dir, "dev1-hours.json"), "w") as handle:
                 json.dump({"by_agent_mins": {"claude": [100, 102, 105]}, "session_active_mins": {"claude": {"s1": 6}}}, handle)
 

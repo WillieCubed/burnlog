@@ -28,6 +28,7 @@ def _cmd_report(args):
         manifest, devices,
         since=args.since, until=args.until,
         device_filter=args.device, agent_filter=args.agent, level=args.level,
+        include_undated=args.include_undated,
     )
     if args.format == "json":
         sys.exit(render_json(result, min_cost=args.min_cost, top_unmapped=args.top_unmapped))
@@ -45,13 +46,16 @@ def _cmd_top(args):
         manifest, devices,
         limit=args.limit, since=args.since, until=args.until,
         device_filter=args.device, agent_filter=args.agent,
+        include_undated=args.include_undated,
     )
     render_top(rows, fmt=args.format)
 
 
 def _cmd_hours(args):
     max_age = parse_duration_seconds(args.max_age) if args.max_age else None
-    sources, _, cache_dir, device_cfgs = ensure_report_cache(args.devices, args.manifest, refresh=False, max_age_secs=max_age)
+    sources, _, cache_dir, device_cfgs = ensure_report_cache(
+        args.devices, args.manifest, refresh=args.refresh, max_age_secs=max_age
+    )
     hours_by_dev = ensure_hours_cache(device_cfgs, cache_dir, refresh=args.refresh, max_age_secs=max_age)
     devices = [load_device_bundle(cc_p, meta_p, name) for name, cc_p, meta_p in sources]
     render_hours(compute_hours(devices, hours_by_dev), fmt=args.format)
@@ -62,6 +66,14 @@ def _cmd_tools(args):
     target_dev = args.device or next((d["name"] for d in device_cfgs if d.get("local")), "")
     if not target_dev:
         raise SystemExit("No local device configured. Pass --device.")
+    dev_cfg = next((d for d in device_cfgs if d.get("name") == target_dev), None)
+    if dev_cfg is None:
+        raise SystemExit(f"Device '{target_dev}' is not configured in {args.devices}.")
+    if not dev_cfg.get("local"):
+        raise SystemExit(
+            f"Device '{target_dev}' is remote; `burnlog tools` requires local transcript access. "
+            f"Run it on {target_dev} directly."
+        )
     cc_p = os.path.join(cache_dir, f"{target_dev}-ccusage.json")
     meta_p = os.path.join(cache_dir, f"{target_dev}-meta.json")
     if not (os.path.exists(cc_p) and os.path.exists(meta_p)):
@@ -103,6 +115,7 @@ def build_parser():
     p.add_argument("--max-age", default="", help="Auto-refresh caches older than e.g. 30m, 6h, 2d")
     p.add_argument("--since", default="")
     p.add_argument("--until", default="")
+    p.add_argument("--include-undated", action="store_true", help="Include sessions without timestamps when --since/--until is set")
     p.add_argument("--device", default="")
     p.add_argument("--agent", default="")
     p.add_argument("--level", choices=("org", "product", "repo"), default="repo")
@@ -117,6 +130,7 @@ def build_parser():
     p.add_argument("--max-age", default="")
     p.add_argument("--since", default="")
     p.add_argument("--until", default="")
+    p.add_argument("--include-undated", action="store_true", help="Include sessions without timestamps when --since/--until is set")
     p.add_argument("--device", default="")
     p.add_argument("--agent", default="")
     p.add_argument("--format", choices=("table", "json"), default="table")
