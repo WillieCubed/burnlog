@@ -21,7 +21,7 @@ cd web && npm ci && npm run build
 cd .. && cargo build --release --locked -p burnlog-cli
 ```
 
-Release archives for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, and `x86_64-pc-windows-msvc` are published on GitHub Releases with SHA256 checksums. Packaging templates live in `Formula/burnlog.rb` (Homebrew) and `packaging/npm/` (`npx`/`bunx` wrapper).
+Release archives for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, and `x86_64-pc-windows-msvc` are published on GitHub Releases with SHA256 checksums. Once a stable release is tagged, Homebrew installation (`brew install WillieCubed/tap/burnlog`) is updated via [WillieCubed/homebrew-tap](https://github.com/WillieCubed/homebrew-tap) when `HOMEBREW_BUMP=true` and `HOMEBREW_TAP_TOKEN` are configured. The `npx`/`bunx` wrapper template lives in `packaging/npm/`.
 
 ## Quick start
 

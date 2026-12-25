@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 - 2026-12-24
+## Unreleased (1.0.0-alpha.1)
 
 Rebuilt `burnlog` from a Python wrapper into a single-binary Rust profiler and embedded local web UI.
 
@@ -12,7 +12,7 @@ Rebuilt `burnlog` from a Python wrapper into a single-binary Rust profiler and e
 - Added single-pass SQLite commands: `daily`, `weekly`, `monthly`, `session`, `blocks`, `statusline`, `report`, `top`, `hours`, `tools`, compaction-aware causal `bloat` (exact cost conservation), git/PR `roi`, `audit`, `init`, `group`, `doctor`, and `pricing`.
 - Added embedded local web UI (`burnlog ui`) built with Preact, TypeScript, and Vite served by `axum` strictly on `127.0.0.1` (`Overview`, `Projects`, `Sessions` waterfall drawer, `Bloat & Tools`, and `ROI & Devices`).
 - Removed the legacy Python package and tests (preserved under tag `v0.3.0`).
-- Added cross-OS GitHub Actions release builds (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`), Homebrew formula template, and npm binary-downloader shim.
+- Added cross-OS GitHub Actions release builds (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`), gated `WillieCubed/homebrew-tap` dispatch, and npm binary-downloader shim.
 
 ## 0.3.0 - 2026-12-22
 
