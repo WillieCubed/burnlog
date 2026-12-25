@@ -287,36 +287,45 @@ export function SunburstChart({
   );
 }
 
-export interface TreemapItem {
+export interface TreemapNode {
   key: string;
+  kind: "org" | "product" | "repo";
   label: string;
+  pathLabel: string;
   value: number;
   sharePct: number;
   sessions: number;
   tokens: number;
   drillable: boolean;
+  children?: TreemapNode[];
 }
 
-interface Rect {
+interface LayoutRect<T> {
   x: number;
   y: number;
   w: number;
   h: number;
-  item: TreemapItem;
-  colorIndex: number;
+  item: T;
+  rank: number;
 }
 
-function layoutSquarified(items: TreemapItem[], width: number, height: number): Rect[] {
+function layoutSquarified<T extends { value: number }>(
+  items: T[],
+  bx: number,
+  by: number,
+  width: number,
+  height: number,
+): LayoutRect<T>[] {
   const valid = items
-    .map((item, colorIndex) => ({ item, colorIndex }))
+    .map((item, rank) => ({ item, rank }))
     .filter((x) => x.item.value > 0)
     .sort((a, b) => b.item.value - a.item.value);
   const total = valid.reduce((acc, x) => acc + x.item.value, 0);
-  if (total <= 0 || valid.length === 0) return [];
+  if (total <= 0 || valid.length === 0 || width <= 0.5 || height <= 0.5) return [];
 
-  const rects: Rect[] = [];
-  let x = 0;
-  let y = 0;
+  const rects: LayoutRect<T>[] = [];
+  let x = bx;
+  let y = by;
   let w = width;
   let h = height;
   let remaining = valid.map((v) => ({
@@ -351,15 +360,16 @@ function layoutSquarified(items: TreemapItem[], width: number, height: number): 
         break;
       }
     }
+    if (row.length === 0) break;
     const rowSum = row.reduce((a, r) => a + r.area, 0);
     const thickness = side > 0 ? rowSum / side : 0;
     let offset = 0;
     for (const r of row) {
       const length = thickness > 0 ? r.area / thickness : 0;
       if (horizontal) {
-        rects.push({ x, y: y + offset, w: thickness, h: length, item: r.item, colorIndex: r.colorIndex });
+        rects.push({ x, y: y + offset, w: thickness, h: length, item: r.item, rank: r.rank });
       } else {
-        rects.push({ x: x + offset, y, w: length, h: thickness, item: r.item, colorIndex: r.colorIndex });
+        rects.push({ x: x + offset, y, w: length, h: thickness, item: r.item, rank: r.rank });
       }
       offset += length;
     }
@@ -375,23 +385,226 @@ function layoutSquarified(items: TreemapItem[], width: number, height: number): 
   return rects;
 }
 
+function fmtWholeUsd(n: number): string {
+  return fmtUsd(Math.round(n)).replace(/\.00$/, "");
+}
+
+function clipIdFor(index: number): string {
+  return `tm-clip-${index}`;
+}
+
 export function TreemapChart({
-  items,
+  nodes,
   hoveredKey,
   onHover,
   onSelect,
 }: {
-  items: TreemapItem[];
+  nodes: TreemapNode[];
   hoveredKey: string | null;
-  onHover: (key: string | null) => void;
-  onSelect: (key: string) => void;
+  onHover: (node: TreemapNode | null) => void;
+  onSelect: (node: TreemapNode) => void;
 }) {
   const W = 1000;
-  const H = 250;
-  const gap = 3;
-  const rects = useMemo(() => layoutSquarified(items.slice(0, 24), W, H), [items]);
+  const H = 360;
 
-  if (rects.length === 0) return null;
+  const { elements, clips } = useMemo(() => {
+    const clipDefs: { id: string; x: number; y: number; w: number; h: number }[] = [];
+    let clipSeq = 0;
+
+    const nextClip = (x: number, y: number, w: number, h: number): string => {
+      const id = clipIdFor(clipSeq++);
+      clipDefs.push({ id, x, y, w: Math.max(0, w), h: Math.max(0, h) });
+      return id;
+    };
+
+    const topRects = layoutSquarified(nodes.slice(0, 24), 0, 0, W, H);
+
+    const isExactActive = (key: string) => hoveredKey !== null && hoveredKey === key;
+    const isInHoveredBranch = (key: string) =>
+      hoveredKey !== null &&
+      (hoveredKey === key || hoveredKey.startsWith(`${key}/`) || key.startsWith(`${hoveredKey}/`));
+
+    const renderNode = (
+      rect: LayoutRect<TreemapNode>,
+      color: string,
+      depth: number,
+      siblingRank: number,
+    ): preact.JSX.Element | null => {
+      const node = rect.item;
+      const gap = depth === 0 ? 4 : depth === 1 ? 3 : 2.5;
+      const rx = rect.x + gap / 2;
+      const ry = rect.y + gap / 2;
+      const rw = Math.max(0, rect.w - gap);
+      const rh = Math.max(0, rect.h - gap);
+      if (rw < 3 || rh < 3) return null;
+
+      const children = node.children ?? [];
+      const canNest =
+        children.length > 0 &&
+        ((depth === 0 && rw >= 116 && rh >= 76) ||
+          (depth === 1 && rw >= 136 && rh >= 88 && children.length >= 2));
+
+      const exact = isExactActive(node.key);
+      const inBranch = isInHoveredBranch(node.key);
+      const dim = hoveredKey !== null && !inBranch;
+      const handleEnter = (e: Event) => {
+        e.stopPropagation();
+        onHover(node);
+      };
+      const handleSelect = (e: Event) => {
+        e.stopPropagation();
+        if (node.drillable) onSelect(node);
+      };
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (!node.drillable) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          e.stopPropagation();
+          onSelect(node);
+        }
+      };
+
+      if (canNest) {
+        const headerH = depth === 0 ? 26 : 22;
+        const pad = depth === 0 ? 5 : 4;
+        const radius = depth === 0 ? 11 : 8;
+        const fillPct = depth === 0 ? "15%" : "26%";
+        const strokePct = depth === 0 ? "45%" : "58%";
+        const valText = rw >= 165 ? fmtWholeUsd(node.value) : "";
+        const valReserve = valText ? valText.length * 6.6 + 14 : 0;
+        const availTitleW = rw - 16 - valReserve;
+        const charW = depth === 0 ? 7.0 : 6.4;
+        const titleChars = Math.max(4, Math.floor(availTitleW / charW));
+        const headerClip = nextClip(rx + 6, ry, rw - 12, headerH);
+        const innerRects = layoutSquarified(
+          children.slice(0, 20),
+          rx + pad,
+          ry + headerH,
+          rw - pad * 2,
+          rh - headerH - pad,
+        );
+        const groupCls = `treemap-group depth-${depth}${exact ? " active" : ""}${dim && depth === 0 ? " treemap-dim" : ""}`;
+
+        return (
+          <g key={node.key} class={groupCls} data-kind={node.kind} data-key={node.key}>
+            <rect
+              x={rx}
+              y={ry}
+              width={rw}
+              height={rh}
+              rx={radius}
+              class="treemap-group-bg"
+              fill={`color-mix(in srgb, ${color} ${fillPct}, var(--wc-card))`}
+              stroke={`color-mix(in srgb, ${color} ${strokePct}, transparent)`}
+              stroke-width="1.25"
+            />
+            <g
+              class="treemap-group-header"
+              tabIndex={node.drillable ? 0 : undefined}
+              role={node.drillable ? "button" : undefined}
+              aria-label={`${node.pathLabel}: ${fmtUsd(node.value)} (${node.sharePct.toFixed(1)}%)`}
+              onMouseEnter={handleEnter}
+              onFocus={handleEnter}
+              onClick={node.drillable ? handleSelect : undefined}
+              onKeyDown={handleKeyDown}
+            >
+              <title>
+                {`${node.pathLabel} · ${fmtUsd(node.value)} (${node.sharePct.toFixed(1)}%) · ${fmtNum(node.sessions)} sessions`}
+              </title>
+              <rect x={rx} y={ry} width={rw} height={headerH} rx={radius} fill="transparent" />
+              <g clip-path={`url(#${headerClip})`}>
+                <text
+                  x={rx + 9}
+                  y={ry + (depth === 0 ? 17 : 15)}
+                  class={depth === 0 ? "treemap-group-title" : "treemap-group-title sub"}
+                >
+                  {shortLabel(node.label, titleChars)}
+                </text>
+                {valText && (
+                  <text
+                    x={rx + rw - 9}
+                    y={ry + (depth === 0 ? 17 : 15)}
+                    text-anchor="end"
+                    class={depth === 0 ? "treemap-group-val" : "treemap-group-val sub"}
+                  >
+                    {valText}
+                  </text>
+                )}
+              </g>
+            </g>
+            {innerRects.map((childRect, ci) => renderNode(childRect, color, depth + 1, ci))}
+          </g>
+        );
+      }
+
+      const leafRadius = depth === 0 ? 10 : depth === 1 ? 7 : 5;
+      const fillOpacity = siblingRank === 0 ? 1 : siblingRank === 1 ? 0.9 : 0.82;
+      const showFull = rw >= 104 && rh >= 44;
+      const showCompact = !showFull && rw >= 54 && rh >= 24;
+      const maxChars = Math.max(4, Math.floor((rw - 16) / 6.7));
+      const leafClip = showFull || showCompact ? nextClip(rx + 4, ry + 2, rw - 8, rh - 4) : null;
+      const leafCls = `treemap-leaf${exact ? " active" : ""}${dim && depth === 0 ? " treemap-dim" : dim ? " treemap-leaf-dim" : ""}`;
+
+      return (
+        <g
+          key={node.key}
+          class={leafCls}
+          data-kind={node.kind}
+          data-key={node.key}
+          tabIndex={node.drillable ? 0 : undefined}
+          role={node.drillable ? "button" : undefined}
+          aria-label={`${node.pathLabel}: ${fmtUsd(node.value)} (${node.sharePct.toFixed(1)}%)`}
+          onMouseEnter={handleEnter}
+          onFocus={handleEnter}
+          onClick={node.drillable ? handleSelect : undefined}
+          onKeyDown={handleKeyDown}
+        >
+          <title>
+            {`${node.pathLabel} · ${fmtUsd(node.value)} (${node.sharePct.toFixed(1)}%) · ${fmtNum(node.sessions)} sessions`}
+          </title>
+          <rect
+            x={rx}
+            y={ry}
+            width={rw}
+            height={rh}
+            rx={leafRadius}
+            fill={color}
+            fill-opacity={fillOpacity}
+            stroke="var(--wc-card)"
+            stroke-width="1.25"
+          />
+          {showFull && leafClip && (
+            <g clip-path={`url(#${leafClip})`}>
+              <text x={rx + 10} y={ry + 21} class="treemap-text treemap-title">
+                {shortLabel(node.label, maxChars)}
+              </text>
+              <text x={rx + 10} y={ry + 38} class="treemap-text treemap-sub">
+                {`${fmtWholeUsd(node.value)} · ${node.sharePct.toFixed(1)}%`}
+              </text>
+            </g>
+          )}
+          {showCompact && leafClip && (
+            <g clip-path={`url(#${leafClip})`}>
+              <text x={rx + 8} y={ry + rh / 2 + 4} class="treemap-text treemap-compact">
+                {shortLabel(node.label, maxChars)}
+              </text>
+            </g>
+          )}
+        </g>
+      );
+    };
+
+    const rendered = topRects.map((rect, i) => {
+      const color = rect.item.key.startsWith("unmapped")
+        ? "var(--wc-chart-6)"
+        : CHART_COLORS[i % CHART_COLORS.length];
+      return renderNode(rect, color, 0, 0);
+    });
+
+    return { elements: rendered, clips: clipDefs };
+  }, [nodes, hoveredKey]);
+
+  if (nodes.length === 0) return null;
 
   return (
     <div class="treemap-wrap" onMouseLeave={() => onHover(null)}>
@@ -399,71 +612,16 @@ export function TreemapChart({
         viewBox={`0 0 ${W} ${H}`}
         class="treemap-svg"
         role="img"
-        aria-label="Spend treemap"
+        aria-label="Hierarchical spend treemap"
       >
-        {rects.map((r) => {
-          const rx = r.x + gap / 2;
-          const ry = r.y + gap / 2;
-          const rw = Math.max(0, r.w - gap);
-          const rh = Math.max(0, r.h - gap);
-          if (rw < 2 || rh < 2) return null;
-          const isUnmapped = r.item.key.startsWith("unmapped");
-          const color = isUnmapped
-            ? "var(--wc-chart-6)"
-            : CHART_COLORS[r.colorIndex % CHART_COLORS.length];
-          const isActive = hoveredKey === r.item.key;
-          const isDim = hoveredKey !== null && !isActive;
-          const showFull = rw >= 112 && rh >= 48;
-          const showCompact = !showFull && rw >= 68 && rh >= 28;
-          const maxChars = Math.max(6, Math.floor((rw - 20) / 7.2));
-          return (
-            <g
-              key={r.item.key}
-              class={isDim ? "treemap-tile dim" : "treemap-tile"}
-              tabIndex={r.item.drillable ? 0 : undefined}
-              role={r.item.drillable ? "button" : undefined}
-              aria-label={`${r.item.label}: ${fmtUsd(r.item.value)} (${r.item.sharePct.toFixed(1)}%)`}
-              onMouseEnter={() => onHover(r.item.key)}
-              onFocus={() => onHover(r.item.key)}
-              onClick={r.item.drillable ? () => onSelect(r.item.key) : undefined}
-              onKeyDown={
-                r.item.drillable
-                  ? (e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onSelect(r.item.key);
-                      }
-                    }
-                  : undefined
-              }
-            >
-              <rect
-                x={rx}
-                y={ry}
-                width={rw}
-                height={rh}
-                rx={8}
-                fill={color}
-                fill-opacity={r.colorIndex >= 6 && !isUnmapped ? 0.78 : 1}
-              />
-              {showFull && (
-                <>
-                  <text x={rx + 12} y={ry + 24} class="treemap-text treemap-title">
-                    {shortLabel(r.item.label, maxChars)}
-                  </text>
-                  <text x={rx + 12} y={ry + 44} class="treemap-text treemap-sub">
-                    {fmtUsd(r.item.value).replace(/\.00$/, "")} · {r.item.sharePct.toFixed(1)}%
-                  </text>
-                </>
-              )}
-              {showCompact && (
-                <text x={rx + 10} y={ry + rh / 2 + 4} class="treemap-text treemap-compact">
-                  {shortLabel(r.item.label, maxChars)}
-                </text>
-              )}
-            </g>
-          );
-        })}
+        <defs>
+          {clips.map((c) => (
+            <clipPath key={c.id} id={c.id}>
+              <rect x={c.x} y={c.y} width={c.w} height={c.h} />
+            </clipPath>
+          ))}
+        </defs>
+        {elements}
       </svg>
     </div>
   );
