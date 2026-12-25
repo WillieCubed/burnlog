@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use burnlog_adapters::{AdapterContext, run_indexer};
 use burnlog_analytics::{
-    QueryFilter, query_blocks, query_hours, query_report, query_rollup, query_statusline, query_top,
+    QueryFilter, query_audit, query_bloat, query_blocks, query_hours, query_report, query_roi,
+    query_rollup, query_statusline, query_tools, query_top,
 };
 use burnlog_attribution::ManifestResolver;
 use burnlog_core::{
@@ -107,6 +108,31 @@ enum Commands {
         gap_minutes: i64,
         #[command(flatten)]
         filter: FilterArgs,
+    },
+    /// Tool-call spend, errors, durations, payload sizes, and CI waste
+    Tools(FilterArgs),
+    /// Compaction-aware causal context-bloat attribution
+    Bloat {
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
+    /// Outcome-normalized spend joined with local git commits and optional merged PRs
+    Roi {
+        #[arg(long)]
+        with_prs: bool,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
+    /// Detect CI polling loops, oversized images, unpriced models, and retention risks
+    Audit {
+        #[arg(long)]
+        no_refresh: bool,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
     },
     /// Ultra-fast statusline summary read straight from SQLite
     Statusline {
@@ -478,6 +504,217 @@ fn main() -> Result<()> {
                         "Spend per session-hour:               ${:.2}/hr",
                         rep.usd_per_session_hour
                     );
+                }
+            }
+        }
+        Commands::Tools(args) => {
+            let pricing = PricingResolver::load_default()?;
+            let store = open_and_maybe_refresh(&cfg, &pricing, !args.no_refresh)?;
+            let rep = query_tools(&store, &args.to_filter())?;
+            match args.format {
+                OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
+                OutputFormat::Csv => {
+                    println!(
+                        "category,cost_usd,share_pct,calls,error_rate_pct,duration_hours,output_mb,image_mb"
+                    );
+                    for c in &rep.categories {
+                        println!(
+                            "{},{:.4},{:.2},{},{:.2},{:.2},{:.2},{:.2}",
+                            c.category,
+                            c.cost_usd,
+                            c.share_pct,
+                            c.calls,
+                            c.error_rate_pct,
+                            c.duration_hours,
+                            c.output_mb,
+                            c.image_mb
+                        );
+                    }
+                }
+                OutputFormat::Table => {
+                    let mut table = Table::new();
+                    table.load_preset(UTF8_BORDERS_ONLY);
+                    table.set_content_arrangement(ContentArrangement::Dynamic);
+                    table.set_header(vec![
+                        "Category", "Cost", "Share", "Calls", "Err%", "Hours", "Out MB", "Img MB",
+                    ]);
+                    for c in &rep.categories {
+                        table.add_row(vec![
+                            c.category.clone(),
+                            format!("${:.2}", c.cost_usd),
+                            format!("{:.1}%", c.share_pct),
+                            c.calls.to_string(),
+                            format!("{:.1}%", c.error_rate_pct),
+                            format!("{:.1}", c.duration_hours),
+                            format!("{:.1}", c.output_mb),
+                            format!("{:.1}", c.image_mb),
+                        ]);
+                    }
+                    println!("{table}");
+                    println!(
+                        "Pure CI/poll/log/sleep: ${:.2} ({:.1}%) | Including build/test: ${:.2} ({:.1}%)",
+                        rep.ci_waste_usd,
+                        rep.ci_waste_share_pct,
+                        rep.ci_plus_build_usd,
+                        rep.ci_plus_build_share_pct
+                    );
+                }
+            }
+        }
+        Commands::Bloat { limit, filter } => {
+            let pricing = PricingResolver::load_default()?;
+            let store = open_and_maybe_refresh(&cfg, &pricing, !filter.no_refresh)?;
+            let rep = query_bloat(&store, &pricing, &filter.to_filter(), limit)?;
+            match filter.format {
+                OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
+                OutputFormat::Csv => {
+                    println!(
+                        "category,attributed_bloat_usd,share_of_total_pct,calls,injected_mb,avg_bloat_per_call_usd"
+                    );
+                    for c in &rep.by_category {
+                        println!(
+                            "{},{:.4},{:.2},{},{:.2},{:.4}",
+                            c.category,
+                            c.attributed_bloat_usd,
+                            c.share_of_total_pct,
+                            c.calls,
+                            c.injected_mb,
+                            c.avg_bloat_per_call_usd
+                        );
+                    }
+                }
+                OutputFormat::Table => {
+                    let mut table = Table::new();
+                    table.load_preset(UTF8_BORDERS_ONLY);
+                    table.set_content_arrangement(ContentArrangement::Dynamic);
+                    table.set_header(vec![
+                        "Category",
+                        "Causal Bloat",
+                        "Share",
+                        "Calls",
+                        "Injected MB",
+                        "$/Call",
+                    ]);
+                    for c in &rep.by_category {
+                        table.add_row(vec![
+                            c.category.clone(),
+                            format!("${:.2}", c.attributed_bloat_usd),
+                            format!("{:.1}%", c.share_of_total_pct),
+                            c.calls.to_string(),
+                            format!("{:.1}", c.injected_mb),
+                            format!("${:.3}", c.avg_bloat_per_call_usd),
+                        ]);
+                    }
+                    println!("{table}");
+                    println!(
+                        "Analyzed {} sessions | gen=${:.2} + base_ctx=${:.2} + tool_bloat=${:.2} == ${:.2} (delta={:.2e})",
+                        rep.sessions_analyzed,
+                        rep.direct_gen_usd,
+                        rep.baseline_ctx_usd,
+                        rep.attributed_tool_bloat_usd,
+                        rep.total_cost_usd,
+                        rep.conservation_delta_usd
+                    );
+                }
+            }
+        }
+        Commands::Roi {
+            with_prs,
+            manifest,
+            filter,
+        } => {
+            let pricing = PricingResolver::load_default()?;
+            let mut store = open_and_maybe_refresh(&cfg, &pricing, !filter.no_refresh)?;
+            let resolver = load_resolver(manifest.as_ref());
+            let rep = query_roi(&mut store, &resolver, &filter.to_filter(), with_prs)?;
+            match filter.format {
+                OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
+                OutputFormat::Csv => {
+                    println!(
+                        "repo,sessions,spend_usd,commits,merged_prs,net_loc,cost_per_commit,cost_per_100_loc"
+                    );
+                    for r in &rep.rows {
+                        println!(
+                            "{},{},{:.2},{},{},{},{},{}",
+                            r.repo_label,
+                            r.sessions,
+                            r.spend_usd,
+                            r.commits,
+                            r.merged_prs,
+                            r.net_loc,
+                            r.cost_per_commit
+                                .map(|v| format!("{v:.2}"))
+                                .unwrap_or_default(),
+                            r.cost_per_100_loc
+                                .map(|v| format!("{v:.2}"))
+                                .unwrap_or_default()
+                        );
+                    }
+                }
+                OutputFormat::Table => {
+                    let mut table = Table::new();
+                    table.load_preset(UTF8_BORDERS_ONLY);
+                    table.set_content_arrangement(ContentArrangement::Dynamic);
+                    table.set_header(vec![
+                        "Repo",
+                        "Spend",
+                        "Commits",
+                        "PRs",
+                        "$/Commit",
+                        "$/100 LOC",
+                    ]);
+                    for r in rep.rows.iter().take(25) {
+                        table.add_row(vec![
+                            r.repo_label.clone(),
+                            format!("${:.2}", r.spend_usd),
+                            r.commits.to_string(),
+                            r.merged_prs.to_string(),
+                            r.cost_per_commit
+                                .map(|v| format!("${v:.2}"))
+                                .unwrap_or_else(|| "-".into()),
+                            r.cost_per_100_loc
+                                .map(|v| format!("${v:.2}"))
+                                .unwrap_or_else(|| "-".into()),
+                        ]);
+                    }
+                    println!("{table}");
+                    println!(
+                        "Scanned {} repos | {} commits | {} merged PRs | ${:.2} total spend",
+                        rep.repos_scanned,
+                        rep.total_commits,
+                        rep.total_merged_prs,
+                        rep.total_spend_usd
+                    );
+                }
+            }
+        }
+        Commands::Audit { no_refresh, format } => {
+            let pricing = PricingResolver::load_default()?;
+            let store = open_and_maybe_refresh(&cfg, &pricing, !no_refresh)?;
+            let roots = DiscoveryRoots::from_env();
+            let rep = query_audit(&store, &roots)?;
+            match format {
+                OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
+                OutputFormat::Csv => {
+                    println!("severity,kind,summary,detail");
+                    for f in &rep.findings {
+                        println!("{},{},{:?},{:?}", f.severity, f.kind, f.summary, f.detail);
+                    }
+                }
+                OutputFormat::Table => {
+                    if rep.findings.is_empty() {
+                        println!("burnlog audit: no findings");
+                    } else {
+                        for f in &rep.findings {
+                            println!(
+                                "[{:^8}] {:<20} {} ({})",
+                                f.severity.to_uppercase(),
+                                f.kind,
+                                f.summary,
+                                f.detail
+                            );
+                        }
+                    }
                 }
             }
         }
