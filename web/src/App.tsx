@@ -20,6 +20,7 @@ import {
 import {
   IconAlertTriangle,
   IconArrowDown,
+  IconArrowLeft,
   IconArrowRight,
   IconArrowUp,
   IconBarChart,
@@ -34,6 +35,8 @@ import {
   IconInfo,
   IconLaptop,
   IconLayers,
+  IconMaximize,
+  IconPanelRight,
   IconRefresh,
   IconSearch,
   IconTerminal,
@@ -175,11 +178,16 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const reqIdRef = useRef(0);
+  const detailReqIdRef = useRef(0);
 
   const [summary, setSummary] = useState<SummaryResp | null>(null);
   const [projects, setProjects] = useState<ProjectsResp | null>(null);
   const [sessions, setSessions] = useState<SessionRow[]>([]);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [detail, setDetail] = useState<SessionDetailResp | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailExpanded, setDetailExpanded] = useState(false);
+  const [paneDismissed, setPaneDismissed] = useState(false);
   const [tools, setTools] = useState<ToolsResp | null>(null);
   const [bloat, setBloat] = useState<BloatResp | null>(null);
   const [audit, setAudit] = useState<AuditResp | null>(null);
@@ -256,14 +264,85 @@ export function App() {
     }
   }
 
-  async function openSession(key: string) {
+  async function loadSessionDetail(key: string) {
+    const reqId = ++detailReqIdRef.current;
+    setSelectedKey(key);
+    setDetailLoading(true);
     try {
       const d = await getJson<SessionDetailResp>(`/api/v1/sessions/${encodeURIComponent(key)}`);
-      setDetail(d);
+      if (reqId === detailReqIdRef.current) setDetail(d);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (reqId === detailReqIdRef.current) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    } finally {
+      if (reqId === detailReqIdRef.current) setDetailLoading(false);
     }
   }
+
+  function selectSession(key: string, expand = false) {
+    setPaneDismissed(false);
+    if (expand) {
+      setDetailExpanded(true);
+      window.location.hash = `#/sessions/${encodeURIComponent(key)}`;
+    }
+    if (key !== selectedKey || !detail) {
+      void loadSessionDetail(key);
+    }
+  }
+
+  function expandSession(key: string) {
+    setPaneDismissed(false);
+    setDetailExpanded(true);
+    window.location.hash = `#/sessions/${encodeURIComponent(key)}`;
+    if (key !== selectedKey || !detail) {
+      void loadSessionDetail(key);
+    }
+  }
+
+  function dockSession() {
+    setDetailExpanded(false);
+    setPaneDismissed(false);
+    if (window.location.hash.startsWith("#/sessions/")) {
+      window.history.replaceState(null, "", "#/sessions");
+    }
+  }
+
+  function dismissPane() {
+    setPaneDismissed(true);
+    setDetailExpanded(false);
+    if (window.location.hash.startsWith("#/sessions/")) {
+      window.history.replaceState(null, "", "#/sessions");
+    }
+  }
+
+  useEffect(() => {
+    const syncFromHash = () => {
+      const hash = window.location.hash;
+      const match = hash.match(/^#\/sessions\/(.+)$/);
+      if (match) {
+        const key = decodeURIComponent(match[1]);
+        setTab("sessions");
+        setPaneDismissed(false);
+        setDetailExpanded(true);
+        void loadSessionDetail(key);
+      } else {
+        setDetailExpanded(false);
+      }
+    };
+    syncFromHash();
+    window.addEventListener("hashchange", syncFromHash);
+    return () => window.removeEventListener("hashchange", syncFromHash);
+  }, []);
+
+  useEffect(() => {
+    if (!detailExpanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") dockSession();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [detailExpanded]);
 
   function copySnippet(path: string) {
     const snippet = `[[repos]]\norg = "your-org"\nproduct = "your-product"\nrepo = "your-repo"\npaths = ["${path}"]\n`;
@@ -275,6 +354,8 @@ export function App() {
   function jumpToSessions(query: string, sinceDate?: string) {
     setSearch(query);
     if (sinceDate !== undefined) setSince(sinceDate);
+    setDetailExpanded(false);
+    setPaneDismissed(false);
     setTab("sessions");
   }
 
@@ -296,6 +377,20 @@ export function App() {
     );
   }, [sessions, search]);
 
+  useEffect(() => {
+    if (tab !== "sessions" || loading || paneDismissed || detailExpanded) return;
+    if (filteredSessions.length === 0) return;
+    const stillVisible = selectedKey && filteredSessions.some((s) => s.session_key === selectedKey);
+    if (!stillVisible) {
+      void loadSessionDetail(filteredSessions[0].session_key);
+    }
+  }, [tab, loading, paneDismissed, detailExpanded, filteredSessions, selectedKey]);
+
+  const selectedSessionRow = useMemo(
+    () => sessions.find((s) => s.session_key === selectedKey) ?? null,
+    [sessions, selectedKey],
+  );
+
   return (
     <>
       <header class="topbar">
@@ -313,7 +408,17 @@ export function App() {
                 ["roi", "ROI & Devices", <IconGitCommit size={15} />],
               ] as const
             ).map(([id, label, icon]) => (
-              <button key={id} class={tab === id ? "active" : ""} onClick={() => setTab(id)}>
+              <button
+                key={id}
+                class={tab === id ? "active" : ""}
+                onClick={() => {
+                  if (id === "sessions") setDetailExpanded(false);
+                  if (window.location.hash.startsWith("#/sessions/")) {
+                    window.history.replaceState(null, "", "#/");
+                  }
+                  setTab(id);
+                }}
+              >
                 {icon}
                 <span>{label}</span>
               </button>
@@ -444,7 +549,16 @@ export function App() {
         {tab === "sessions" && !loading && (
           <SessionsView
             rows={filteredSessions}
-            onOpen={openSession}
+            selectedKey={selectedKey}
+            selectedRow={selectedSessionRow}
+            detail={detail}
+            detailLoading={detailLoading}
+            expanded={detailExpanded}
+            paneDismissed={paneDismissed}
+            onSelect={(key) => selectSession(key)}
+            onExpand={(key) => expandSession(key)}
+            onDock={dockSession}
+            onDismissPane={dismissPane}
             onFilterSource={(name) => setSource((prev) => (prev === name ? "" : name))}
           />
         )}
@@ -462,8 +576,6 @@ export function App() {
           />
         )}
       </main>
-
-      {detail && <SessionDrawer detail={detail} onClose={() => setDetail(null)} />}
     </>
   );
 }
@@ -836,11 +948,29 @@ type SessionSortKey = "project" | "source" | "duration_active_ms" | "cost_usd";
 
 function SessionsView({
   rows,
-  onOpen,
+  selectedKey,
+  selectedRow,
+  detail,
+  detailLoading,
+  expanded,
+  paneDismissed,
+  onSelect,
+  onExpand,
+  onDock,
+  onDismissPane,
   onFilterSource,
 }: {
   rows: SessionRow[];
-  onOpen: (k: string) => void;
+  selectedKey: string | null;
+  selectedRow: SessionRow | null;
+  detail: SessionDetailResp | null;
+  detailLoading: boolean;
+  expanded: boolean;
+  paneDismissed: boolean;
+  onSelect: (k: string) => void;
+  onExpand: (k: string) => void;
+  onDock: () => void;
+  onDismissPane: () => void;
   onFilterSource: (source: string) => void;
 }) {
   const [sortKey, setSortKey] = useState<SessionSortKey>("cost_usd");
@@ -868,72 +998,165 @@ function SessionsView({
     });
   }, [rows, sortKey, sortDir]);
 
+  if (expanded && (detail || detailLoading)) {
+    return (
+      <div class="session-full-page">
+        <div class="session-full-bar">
+          <button type="button" class="btn" onClick={onDock}>
+            <IconArrowLeft size={15} />
+            <span>Back to Sessions</span>
+          </button>
+          <button type="button" class="btn" onClick={onDock}>
+            <IconPanelRight size={15} />
+            <span>Dock side panel</span>
+          </button>
+        </div>
+        {detailLoading && !detail ? (
+          <div class="empty-state">Loading session waterfall…</div>
+        ) : detail ? (
+          <SessionDetailPane
+            detail={detail}
+            title={selectedRow ? `${selectedRow.org}/${selectedRow.product}` : "Session waterfall"}
+            loading={detailLoading}
+            expanded={true}
+            onExpand={() => {}}
+            onClose={onDock}
+          />
+        ) : null}
+      </div>
+    );
+  }
+
   if (rows.length === 0) {
     return <div class="card empty-state">No sessions match this search.</div>;
   }
+
+  if (paneDismissed) {
+    return (
+      <div class="card">
+        <h2 class="panel-title">Top sessions (click a row to inspect turns and compactions)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <SortHeader
+                  label="Project"
+                  col="project"
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  onSort={handleSort}
+                />
+                <SortHeader
+                  label="Agent"
+                  col="source"
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  onSort={handleSort}
+                />
+                <th>Device</th>
+                <SortHeader
+                  label="Active"
+                  col="duration_active_ms"
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  align="num"
+                  onSort={handleSort}
+                />
+                <SortHeader
+                  label="Cost"
+                  col="cost_usd"
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  align="num"
+                  onSort={handleSort}
+                />
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((s) => (
+                <tr
+                  class="clickable"
+                  key={s.session_key}
+                  tabIndex={0}
+                  onClick={() => onSelect(s.session_key)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelect(s.session_key);
+                    }
+                  }}
+                >
+                  <td>
+                    <strong>
+                      {s.org}/{s.product}
+                    </strong>
+                    <div class="mono muted">{s.cwd ?? s.session_key}</div>
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      class="badge"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onFilterSource(s.source);
+                      }}
+                    >
+                      {s.source}
+                    </button>
+                  </td>
+                  <td class="muted">{s.device_id}</td>
+                  <td class="num">{fmtNum(s.duration_active_ms / 3_600_000, 1)}h</td>
+                  <td class="num">{fmtUsd(s.cost_usd)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div class="card">
-      <h2 class="panel-title">Top sessions (click a row to inspect turns and compactions)</h2>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <SortHeader
-                label="Project"
-                col="project"
-                sortKey={sortKey}
-                sortDir={sortDir}
-                onSort={handleSort}
-              />
-              <SortHeader
-                label="Agent"
-                col="source"
-                sortKey={sortKey}
-                sortDir={sortDir}
-                onSort={handleSort}
-              />
-              <th>Device</th>
-              <SortHeader
-                label="Active"
-                col="duration_active_ms"
-                sortKey={sortKey}
-                sortDir={sortDir}
-                align="num"
-                onSort={handleSort}
-              />
-              <SortHeader
-                label="Cost"
-                col="cost_usd"
-                sortKey={sortKey}
-                sortDir={sortDir}
-                align="num"
-                onSort={handleSort}
-              />
-            </tr>
-          </thead>
-          <tbody>
-            {sorted.map((s) => (
-              <tr
-                class="clickable"
+    <div class="list-detail">
+      <aside class="session-list-pane" aria-label="Session list">
+        <div class="pane-list-head">
+          <span class="pane-count">{fmtNum(sorted.length)} sessions</span>
+          <select
+            class="pane-sort"
+            aria-label="Sort sessions"
+            value={sortKey}
+            onChange={(e) => {
+              const next = (e.target as HTMLSelectElement).value as SessionSortKey;
+              setSortKey(next);
+              setSortDir(next === "project" || next === "source" ? "asc" : "desc");
+            }}
+          >
+            <option value="cost_usd">Sort: Cost</option>
+            <option value="duration_active_ms">Sort: Active</option>
+            <option value="source">Sort: Agent</option>
+            <option value="project">Sort: Project</option>
+          </select>
+        </div>
+        <div class="session-list-items">
+          {sorted.map((s) => {
+            const active = selectedKey === s.session_key;
+            return (
+              <button
+                type="button"
                 key={s.session_key}
-                tabIndex={0}
-                onClick={() => onOpen(s.session_key)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    void onOpen(s.session_key);
-                  }
-                }}
+                class={active ? "session-item active" : "session-item"}
+                aria-current={active ? "true" : undefined}
+                onClick={() => onSelect(s.session_key)}
               >
-                <td>
-                  <strong>
+                <div class="session-item-top">
+                  <span class="session-item-title">
                     {s.org}/{s.product}
-                  </strong>
-                  <div class="mono muted">{s.cwd ?? s.session_key}</div>
-                </td>
-                <td>
-                  <button
-                    type="button"
+                  </span>
+                  <span class="session-item-cost">{fmtUsd(s.cost_usd)}</span>
+                </div>
+                <div class="session-item-path">{s.cwd ?? s.session_key}</div>
+                <div class="session-item-meta">
+                  <span
                     class="badge"
                     onClick={(e) => {
                       e.stopPropagation();
@@ -941,16 +1164,33 @@ function SessionsView({
                     }}
                   >
                     {s.source}
-                  </button>
-                </td>
-                <td class="muted">{s.device_id}</td>
-                <td class="num">{fmtNum(s.duration_active_ms / 3_600_000, 1)}h</td>
-                <td class="num">{fmtUsd(s.cost_usd)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                  </span>
+                  <span>
+                    {s.device_id} · {fmtNum(s.duration_active_ms / 3_600_000, 1)}h
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </aside>
+
+      <section class="session-detail-pane" aria-label="Session detail">
+        {detailLoading && !detail ? (
+          <div class="empty-state">Loading session waterfall…</div>
+        ) : detail ? (
+          <SessionDetailPane
+            detail={detail}
+            title={selectedRow ? `${selectedRow.org}/${selectedRow.product}` : "Session waterfall"}
+            loading={detailLoading}
+            expanded={false}
+            onExpand={() => onExpand(detail.session_key)}
+            onClose={onDismissPane}
+          />
+        ) : (
+          <div class="empty-state">Select a session from the list to inspect its turns.</div>
+        )}
+      </section>
     </div>
   );
 }
@@ -1365,17 +1605,27 @@ interface TurnEntry {
   compacted: boolean;
 }
 
-function SessionDrawer({ detail, onClose }: { detail: SessionDetailResp; onClose: () => void }) {
+function SessionDetailPane({
+  detail,
+  title,
+  loading,
+  expanded,
+  onExpand,
+  onClose,
+}: {
+  detail: SessionDetailResp;
+  title: string;
+  loading: boolean;
+  expanded: boolean;
+  onExpand: () => void;
+  onClose: () => void;
+}) {
   const [mode, setMode] = useState<DrawerMode>("timeline");
   const [expandedTurnId, setExpandedTurnId] = useState<string | null>(null);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    setExpandedTurnId(null);
+  }, [detail.session_key]);
 
   const toolsByTurn = useMemo(() => {
     const map = new Map<string, SessionDetailResp["tool_calls"]>();
@@ -1451,178 +1701,183 @@ function SessionDrawer({ detail, onClose }: { detail: SessionDetailResp; onClose
   );
 
   return (
-    <div class="drawer-backdrop" onClick={onClose}>
-      <div
-        class="drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Session waterfall"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div class="panel-head">
-          <div style="min-width:0;">
-            <h2 class="panel-title">Session waterfall</h2>
-            <div class="mono muted" style="word-break:break-all;">
-              {detail.session_key}
-            </div>
-          </div>
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="Close"
-            title="Close (Esc)"
-            onClick={onClose}
-          >
-            <IconX size={16} />
-          </button>
-        </div>
-
-        <div class="drawer-stats">
-          <div class="drawer-stat">
-            <div class="drawer-stat-label">Turns</div>
-            <div class="drawer-stat-value">{fmtNum(detail.turns.length)}</div>
-          </div>
-          <div class="drawer-stat">
-            <div class="drawer-stat-label">Peak context</div>
-            <div class="drawer-stat-value">{fmtTok(analysis.peakCtx)}</div>
-          </div>
-          <div class="drawer-stat">
-            <div class="drawer-stat-label">Compactions</div>
-            <div class="drawer-stat-value">{fmtNum(analysis.compactions)}</div>
-          </div>
-          <div class="drawer-stat">
-            <div class="drawer-stat-label">Tool calls</div>
-            <div class="drawer-stat-value">{fmtNum(detail.tool_calls.length)}</div>
+    <div style={loading ? "opacity:0.65; transition:opacity 160ms;" : undefined}>
+      <div class="detail-header">
+        <div class="detail-header-main">
+          <h2 class="panel-title">{title}</h2>
+          <div class="mono muted" style="word-break:break-all;">
+            {detail.session_key}
           </div>
         </div>
-
-        <div class="panel-head">
-          <div class="segmented" role="tablist" aria-label="Turn display mode">
-            {(
-              [
-                ["timeline", "Timeline"],
-                ["peak", "Peak turns"],
-                ["first", "First 100"],
-              ] as [DrawerMode, string][]
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={mode === id}
-                class={mode === id ? "active" : ""}
-                onClick={() => setMode(id)}
-              >
-                {label}
-              </button>
-            ))}
+        {!expanded && (
+          <div class="detail-header-actions">
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="Expand session"
+              title="Expand to full view"
+              onClick={onExpand}
+            >
+              <IconMaximize size={16} />
+            </button>
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="Close panel"
+              title="Hide detail panel"
+              onClick={onClose}
+            >
+              <IconX size={16} />
+            </button>
           </div>
-          <span class="mono muted" style="font-size:11px;">
-            Showing {fmtNum(displayed.length)} of {fmtNum(detail.turns.length)} turns
-          </span>
-        </div>
+        )}
+      </div>
 
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th class="num">#</th>
-                <th>Model</th>
-                <th>Context window (0–{fmtTok(visibleMaxCtx)})</th>
-                <th class="num">Cost</th>
-              </tr>
-            </thead>
-            <tbody>
-              {displayed.map(({ idx, turn, ctx, compacted }) => {
-                const calls = toolsByTurn.get(turn.turn_id) ?? [];
-                const expandable = calls.length > 0;
-                const open = expandable && expandedTurnId === turn.turn_id;
-                const rowClass = `${compacted ? "row-compact" : ""}${expandable ? " clickable" : ""}${open ? " row-expanded" : ""}`.trim();
-                return (
-                  <>
-                    <tr
-                      key={`${turn.turn_id}-${idx}`}
-                      class={rowClass || undefined}
-                      tabIndex={expandable ? 0 : undefined}
-                      aria-expanded={expandable ? open : undefined}
-                      onClick={
-                        expandable
-                          ? () => setExpandedTurnId((prev) => (prev === turn.turn_id ? null : turn.turn_id))
-                          : undefined
-                      }
-                      onKeyDown={
-                        expandable
-                          ? (e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                setExpandedTurnId((prev) =>
-                                  prev === turn.turn_id ? null : turn.turn_id,
-                                );
-                              }
+      <div class="detail-stats">
+        <div class="detail-stat">
+          <div class="detail-stat-label">Turns</div>
+          <div class="detail-stat-value">{fmtNum(detail.turns.length)}</div>
+        </div>
+        <div class="detail-stat">
+          <div class="detail-stat-label">Peak context</div>
+          <div class="detail-stat-value">{fmtTok(analysis.peakCtx)}</div>
+        </div>
+        <div class="detail-stat">
+          <div class="detail-stat-label">Compactions</div>
+          <div class="detail-stat-value">{fmtNum(analysis.compactions)}</div>
+        </div>
+        <div class="detail-stat">
+          <div class="detail-stat-label">Tool calls</div>
+          <div class="detail-stat-value">{fmtNum(detail.tool_calls.length)}</div>
+        </div>
+      </div>
+
+      <div class="panel-head">
+        <div class="segmented" role="tablist" aria-label="Turn display mode">
+          {(
+            [
+              ["timeline", "Timeline"],
+              ["peak", "Peak turns"],
+              ["first", "First 100"],
+            ] as [DrawerMode, string][]
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={mode === id}
+              class={mode === id ? "active" : ""}
+              onClick={() => setMode(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <span class="mono muted" style="font-size:11px;">
+          Showing {fmtNum(displayed.length)} of {fmtNum(detail.turns.length)} turns
+        </span>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th class="num">#</th>
+              <th>Model</th>
+              <th>Context window (0–{fmtTok(visibleMaxCtx)})</th>
+              <th class="num">Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {displayed.map(({ idx, turn, ctx, compacted }) => {
+              const calls = toolsByTurn.get(turn.turn_id) ?? [];
+              const expandable = calls.length > 0;
+              const open = expandable && expandedTurnId === turn.turn_id;
+              const rowClass = `${compacted ? "row-compact" : ""}${expandable ? " clickable" : ""}${open ? " row-expanded" : ""}`.trim();
+              return (
+                <>
+                  <tr
+                    key={`${turn.turn_id}-${idx}`}
+                    class={rowClass || undefined}
+                    tabIndex={expandable ? 0 : undefined}
+                    aria-expanded={expandable ? open : undefined}
+                    onClick={
+                      expandable
+                        ? () => setExpandedTurnId((prev) => (prev === turn.turn_id ? null : turn.turn_id))
+                        : undefined
+                    }
+                    onKeyDown={
+                      expandable
+                        ? (e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setExpandedTurnId((prev) =>
+                                prev === turn.turn_id ? null : turn.turn_id,
+                              );
                             }
-                          : undefined
-                      }
-                    >
-                      <td class="num muted">{fmtNum(idx + 1)}</td>
-                      <td class="mono">
-                        <span class="cell-with-icon">
+                          }
+                        : undefined
+                    }
+                  >
+                    <td class="num muted">{fmtNum(idx + 1)}</td>
+                    <td class="mono">
+                      <span class="cell-with-icon">
+                        {expandable && (
+                          <IconChevronRight size={14} class={open ? "chev open" : "chev"} />
+                        )}
+                        <span>
+                          {turn.model}{" "}
+                          {compacted && <span class="badge warning">compact</span>}{" "}
                           {expandable && (
-                            <IconChevronRight size={14} class={open ? "chev open" : "chev"} />
+                            <span class="badge">
+                              {calls.length} {calls.length === 1 ? "tool" : "tools"}
+                            </span>
                           )}
-                          <span>
-                            {turn.model}{" "}
-                            {compacted && <span class="badge warning">compact</span>}{" "}
-                            {expandable && (
-                              <span class="badge">
-                                {calls.length} {calls.length === 1 ? "tool" : "tools"}
-                              </span>
-                            )}
-                          </span>
                         </span>
-                      </td>
-                      <td>
-                        <div class="ctx-cell">
-                          <div class="meter">
-                            <div
-                              class={`meter-fill ${compacted ? "chart-2" : "chart-6"}`}
-                              style={`width:${ctx > 0 ? Math.max(3, (ctx / visibleMaxCtx) * 100) : 0}%`}
-                            />
-                          </div>
-                          <span class="ctx-tok">{fmtTok(ctx)}</span>
+                      </span>
+                    </td>
+                    <td>
+                      <div class="ctx-cell">
+                        <div class="meter">
+                          <div
+                            class={`meter-fill ${compacted ? "chart-2" : "chart-6"}`}
+                            style={`width:${ctx > 0 ? Math.max(3, (ctx / visibleMaxCtx) * 100) : 0}%`}
+                          />
+                        </div>
+                        <span class="ctx-tok">{fmtTok(ctx)}</span>
+                      </div>
+                    </td>
+                    <td class="num">{fmtUsd(turn.cost_usd)}</td>
+                  </tr>
+                  {open && (
+                    <tr key={`${turn.turn_id}-${idx}-tools`} class="detail-row">
+                      <td colSpan={4}>
+                        <div class="tool-call-list">
+                          {calls.map((tc) => (
+                            <div class="tool-call-item" key={tc.call_id}>
+                              <span class="mono">
+                                <strong>{tc.tool_name}</strong>{" "}
+                                <span class="muted">· {tc.category}</span>
+                              </span>
+                              <span class="muted">
+                                {fmtBytes(tc.output_bytes)}
+                                {tc.image_bytes > 0 ? ` + ${fmtBytes(tc.image_bytes)} img` : ""}
+                              </span>
+                              <span class="muted">{fmtMs(tc.duration_ms)}</span>
+                              <span>
+                                {tc.is_error && <span class="badge critical">error</span>}
+                              </span>
+                            </div>
+                          ))}
                         </div>
                       </td>
-                      <td class="num">{fmtUsd(turn.cost_usd)}</td>
                     </tr>
-                    {open && (
-                      <tr key={`${turn.turn_id}-${idx}-tools`} class="detail-row">
-                        <td colSpan={4}>
-                          <div class="tool-call-list">
-                            {calls.map((tc) => (
-                              <div class="tool-call-item" key={tc.call_id}>
-                                <span class="mono">
-                                  <strong>{tc.tool_name}</strong>{" "}
-                                  <span class="muted">· {tc.category}</span>
-                                </span>
-                                <span class="muted">
-                                  {fmtBytes(tc.output_bytes)}
-                                  {tc.image_bytes > 0 ? ` + ${fmtBytes(tc.image_bytes)} img` : ""}
-                                </span>
-                                <span class="muted">{fmtMs(tc.duration_ms)}</span>
-                                <span>
-                                  {tc.is_error && <span class="badge critical">error</span>}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        </td>
-                      </tr>
-                    )}
-                  </>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                  )}
+                </>
+              );
+            })}
+          </tbody>
+        </table>
       </div>
     </div>
   );
