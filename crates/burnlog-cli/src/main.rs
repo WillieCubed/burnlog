@@ -1,8 +1,20 @@
-use anyhow::Result;
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
 use burnlog_adapters::{AdapterContext, run_indexer};
-use burnlog_analytics::{QueryFilter, query_blocks, query_rollup, query_statusline};
-use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, now_ms};
+use burnlog_analytics::{
+    QueryFilter, query_blocks, query_hours, query_report, query_rollup, query_statusline, query_top,
+};
+use burnlog_attribution::ManifestResolver;
+use burnlog_core::{
+    BurnlogConfig, DevicesConfig, DiscoveryRoots, IndexStore, ProjectsManifest, config_dir, now_ms,
+};
 use burnlog_pricing::{PricingResolver, pricing_cache_path, update_pricing_cache};
+use burnlog_sync::{
+    export_bundle_zstd, import_legacy_v03, pull_folder, pull_s3_peer, pull_ssh, push_folder,
+    push_s3,
+};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use comfy_table::{Cell, ContentArrangement, Table, presets::UTF8_BORDERS_ONLY};
 
@@ -71,6 +83,31 @@ enum Commands {
     Session(FilterArgs),
     /// 5-hour billing window rollups and burn-rate projections
     Blocks(FilterArgs),
+    /// Org, product, or repo attribution report with reconciliation check
+    Report {
+        #[arg(long, default_value = "org")]
+        level: String,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
+    /// Top most expensive sessions with project attribution
+    Top {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
+    /// Active wall-clock hours, session-hours, concurrency, and $/hr
+    Hours {
+        #[arg(long, default_value_t = 15)]
+        gap_minutes: i64,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
     /// Ultra-fast statusline summary read straight from SQLite
     Statusline {
         #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
@@ -78,11 +115,78 @@ enum Commands {
     },
     /// Force an incremental index refresh and print timing stats
     Refresh,
+    /// Export zero-prompt burnlog-bundle-v1 zstd archive to stdout or a file
+    Export {
+        #[arg(long, default_value_t = 0)]
+        since_cursor: i64,
+        #[arg(long, default_value = "bundle")]
+        format: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Multi-device sync over SSH, shared folders, or S3/R2
+    Sync {
+        #[command(subcommand)]
+        action: SyncCmd,
+    },
+    /// Initialize starter projects.toml and devices.toml in the config directory
+    Init {
+        #[arg(long)]
+        force: bool,
+    },
+    /// Interactively group unmapped folders into projects.toml
+    Group {
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[arg(long)]
+        no_refresh: bool,
+    },
+    /// Inspect agent roots, unpriced models, retention settings, peers, and SQLite health
+    Doctor,
     /// Manage bundled/cached model pricing snapshots
     Pricing {
         #[command(subcommand)]
         action: PricingCmd,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum SyncCmd {
+    /// Push local burnlog-bundle-v1 archive to a shared folder or S3/R2 bucket
+    Push {
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        s3: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        since_cursor: i64,
+    },
+    /// Pull peer archives from SSH, a shared folder, or S3/R2
+    Pull {
+        #[arg(long)]
+        peer: Option<String>,
+        #[arg(long)]
+        remote_bin: Option<String>,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        s3: Option<String>,
+        #[arg(long)]
+        peer_id: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        since_cursor: i64,
+    },
+    /// Import legacy Python v0.3.0 ccusage.json and meta.json cache files
+    ImportLegacy {
+        #[arg(long)]
+        device: String,
+        #[arg(long)]
+        ccusage: PathBuf,
+        #[arg(long)]
+        meta: PathBuf,
+    },
+    /// Show sync peer checkpoints
+    Peers,
 }
 
 #[derive(Debug, Subcommand)]
@@ -115,6 +219,19 @@ fn open_and_maybe_refresh(
         let _stats = run_indexer(&mut store, &roots, pricing, &ctx)?;
     }
     Ok(store)
+}
+
+fn load_resolver(manifest_path: Option<&PathBuf>) -> ManifestResolver {
+    let manifest = if let Some(p) = manifest_path {
+        ProjectsManifest::load(p).unwrap_or_default()
+    } else {
+        ProjectsManifest::load_default()
+            .map(|(_, m)| m)
+            .unwrap_or_default()
+    };
+    let mut resolver = ManifestResolver::new(manifest);
+    resolver.discover_local_git_remotes();
+    resolver
 }
 
 fn main() -> Result<()> {
@@ -171,61 +288,6 @@ fn main() -> Result<()> {
                 stats.elapsed_ms
             );
         }
-        Commands::Pricing { action } => match action {
-            PricingCmd::Update => {
-                let snap = update_pricing_cache()?;
-                println!(
-                    "updated pricing cache ({} models) at {}",
-                    snap.models.len(),
-                    pricing_cache_path().display()
-                );
-            }
-            PricingCmd::List { filter, limit } => {
-                let pricing = PricingResolver::load_default()?;
-                println!(
-                    "source: {} ({} entries)",
-                    pricing.snapshot_source(),
-                    pricing.model_count()
-                );
-                let mut table = Table::new();
-                table.load_preset(UTF8_BORDERS_ONLY);
-                table.set_header(vec![
-                    "Model", "In $/1M", "Out $/1M", "CR $/1M", "CW5 $/1M", "CW1 $/1M", "Origin",
-                ]);
-                for (name, p, src) in pricing
-                    .list_models(filter.as_deref())
-                    .into_iter()
-                    .take(limit)
-                {
-                    table.add_row(vec![
-                        Cell::new(name),
-                        Cell::new(fmt_opt(p.input_per_m)),
-                        Cell::new(fmt_opt(p.output_per_m)),
-                        Cell::new(fmt_opt(p.cache_read_per_m)),
-                        Cell::new(fmt_opt(p.cache_write_5m_per_m)),
-                        Cell::new(fmt_opt(p.cache_write_1h_per_m)),
-                        Cell::new(src),
-                    ]);
-                }
-                println!("{table}");
-            }
-            PricingCmd::Show { model } => {
-                let pricing = PricingResolver::load_default()?;
-                match pricing.lookup(&model) {
-                    Some((p, src)) => {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&serde_json::json!({
-                                "model": model,
-                                "origin": src,
-                                "price_usd_per_1m": p
-                            }))?
-                        );
-                    }
-                    None => anyhow::bail!("no pricing entry found for model '{model}'"),
-                }
-            }
-        },
         Commands::Daily(args) => run_rollup(&cfg, "daily", &args)?,
         Commands::Weekly(args) => run_rollup(&cfg, "weekly", &args)?,
         Commands::Monthly(args) => run_rollup(&cfg, "monthly", &args)?,
@@ -282,6 +344,445 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Commands::Report {
+            level,
+            manifest,
+            filter,
+        } => {
+            let pricing = PricingResolver::load_default()?;
+            let store = open_and_maybe_refresh(&cfg, &pricing, !filter.no_refresh)?;
+            let resolver = load_resolver(manifest.as_ref());
+            let rep = query_report(&store, &resolver, &level, &filter.to_filter())?;
+            match filter.format {
+                OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
+                OutputFormat::Csv => {
+                    println!("key,label,sessions,turns,tokens,cost_usd,share_pct");
+                    for r in &rep.rows {
+                        println!(
+                            "{},{},{},{},{},{:.6},{:.2}",
+                            r.key, r.label, r.sessions, r.turns, r.tokens, r.cost_usd, r.share_pct
+                        );
+                    }
+                }
+                OutputFormat::Table => {
+                    let mut table = Table::new();
+                    table.load_preset(UTF8_BORDERS_ONLY);
+                    table.set_content_arrangement(ContentArrangement::Dynamic);
+                    table.set_header(vec!["Key", "Sessions", "Turns", "Tokens", "Cost", "Share"]);
+                    for r in &rep.rows {
+                        table.add_row(vec![
+                            r.label.clone(),
+                            r.sessions.to_string(),
+                            r.turns.to_string(),
+                            fmt_tokens(r.tokens),
+                            format!("${:.2}", r.cost_usd),
+                            format!("{:.1}%", r.share_pct),
+                        ]);
+                    }
+                    println!("{table}");
+                    println!(
+                        "Total: ${:.2} | {} sessions | {} dupes dropped | delta={:.4}",
+                        rep.total_cost_usd,
+                        rep.total_sessions,
+                        rep.duplicate_sessions_dropped,
+                        rep.reconciliation_delta_usd
+                    );
+                }
+            }
+        }
+        Commands::Top {
+            limit,
+            manifest,
+            filter,
+        } => {
+            let pricing = PricingResolver::load_default()?;
+            let store = open_and_maybe_refresh(&cfg, &pricing, !filter.no_refresh)?;
+            let resolver = load_resolver(manifest.as_ref());
+            let rows = query_top(&store, &resolver, &filter.to_filter(), limit)?;
+            match filter.format {
+                OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rows)?),
+                OutputFormat::Csv => {
+                    println!("session_key,source,device,org,product,repo,cost_usd,active_sec");
+                    for r in &rows {
+                        println!(
+                            "{},{},{},{},{},{},{:.4},{}",
+                            r.session_key,
+                            r.source,
+                            r.device_id,
+                            r.org,
+                            r.product,
+                            r.repo,
+                            r.cost_usd,
+                            r.duration_active_ms / 1000
+                        );
+                    }
+                }
+                OutputFormat::Table => {
+                    let mut table = Table::new();
+                    table.load_preset(UTF8_BORDERS_ONLY);
+                    table.set_content_arrangement(ContentArrangement::Dynamic);
+                    table.set_header(vec!["Cost", "Source", "Org/Product", "Active", "Session"]);
+                    for r in &rows {
+                        table.add_row(vec![
+                            format!("${:.2}", r.cost_usd),
+                            r.source.clone(),
+                            format!("{}/{}", r.org, r.product),
+                            format!("{:.1}h", r.duration_active_ms as f64 / 3_600_000.0),
+                            r.session_key.clone(),
+                        ]);
+                    }
+                    println!("{table}");
+                }
+            }
+        }
+        Commands::Hours {
+            gap_minutes,
+            filter,
+        } => {
+            let pricing = PricingResolver::load_default()?;
+            let store = open_and_maybe_refresh(&cfg, &pricing, !filter.no_refresh)?;
+            let rep = query_hours(&store, &filter.to_filter(), gap_minutes)?;
+            match filter.format {
+                OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
+                OutputFormat::Csv => {
+                    println!(
+                        "wall_clock_hours,session_hours,avg_concurrency,total_cost_usd,usd_per_wall_hour"
+                    );
+                    println!(
+                        "{:.2},{:.2},{:.2},{:.2},{:.2}",
+                        rep.wall_clock_hours,
+                        rep.session_hours,
+                        rep.avg_concurrency,
+                        rep.total_cost_usd,
+                        rep.usd_per_wall_hour
+                    );
+                }
+                OutputFormat::Table => {
+                    println!(
+                        "Active wall-clock hours (gap <= {}m): {:.1} h",
+                        rep.gap_minutes, rep.wall_clock_hours
+                    );
+                    println!(
+                        "Total session-hours:                  {:.1} h",
+                        rep.session_hours
+                    );
+                    println!(
+                        "Average concurrency:                  {:.2}x",
+                        rep.avg_concurrency
+                    );
+                    println!(
+                        "Spend per wall-clock hour:            ${:.2}/hr",
+                        rep.usd_per_wall_hour
+                    );
+                    println!(
+                        "Spend per session-hour:               ${:.2}/hr",
+                        rep.usd_per_session_hour
+                    );
+                }
+            }
+        }
+        Commands::Export {
+            since_cursor,
+            format,
+            out,
+        } => {
+            if format != "bundle" {
+                anyhow::bail!("unsupported export format '{format}' (expected 'bundle')");
+            }
+            let store = IndexStore::open_readonly(&cfg.index_path)?;
+            let (bytes, hash) = export_bundle_zstd(&store, &cfg.device_id, since_cursor)?;
+            if let Some(path) = out {
+                std::fs::write(&path, &bytes)?;
+                eprintln!(
+                    "exported {} bytes (blake3 {}) to {}",
+                    bytes.len(),
+                    &hash[..12],
+                    path.display()
+                );
+            } else {
+                io::stdout().write_all(&bytes)?;
+            }
+        }
+        Commands::Sync { action } => match action {
+            SyncCmd::Push {
+                dir,
+                s3,
+                since_cursor,
+            } => {
+                let store = IndexStore::open_readonly(&cfg.index_path)?;
+                let dev_cfg = DevicesConfig::load_default()
+                    .map(|(_, c)| c)
+                    .unwrap_or_default();
+                let eff_dir = dir.or_else(|| dev_cfg.sync.folder.map(PathBuf::from));
+                let eff_s3 = s3.or(dev_cfg.sync.s3_uri);
+                if let Some(d) = eff_dir {
+                    let (dst, hash) = push_folder(&store, &d, &cfg.device_id, since_cursor)?;
+                    println!("pushed folder bundle {dst} (blake3 {})", &hash[..12]);
+                } else if let Some(uri) = eff_s3 {
+                    let hash = push_s3(&store, &uri, &cfg.device_id, since_cursor)?;
+                    println!("pushed S3 bundle to {uri} (blake3 {})", &hash[..12]);
+                } else {
+                    anyhow::bail!("specify --dir <path> or --s3 s3://<bucket>/<prefix>");
+                }
+            }
+            SyncCmd::Pull {
+                peer,
+                remote_bin,
+                dir,
+                s3,
+                peer_id,
+                since_cursor,
+            } => {
+                let mut store = IndexStore::open(&cfg.index_path)?;
+                if let Some(host) = peer {
+                    let bin = remote_bin.unwrap_or_else(|| "burnlog".to_string());
+                    match pull_ssh(&mut store, &host, &bin, since_cursor) {
+                        Ok(s) => println!(
+                            "pulled {} sessions, {} turns, {} tool calls from ssh:{host}",
+                            s.sessions, s.turns, s.tool_calls
+                        ),
+                        Err(e) => {
+                            eprintln!("warning: {e} (keeping previously cached peer data intact)")
+                        }
+                    }
+                } else if let Some(d) = dir {
+                    let list = pull_folder(&mut store, &d, &cfg.device_id)?;
+                    println!("pulled {} bundle(s) from {}", list.len(), d.display());
+                } else if let Some(uri) = s3 {
+                    let pid = peer_id.context("--peer-id is required with --s3")?;
+                    let s = pull_s3_peer(&mut store, &uri, &pid)?;
+                    println!(
+                        "pulled {} sessions, {} turns from s3:{pid}",
+                        s.sessions, s.turns
+                    );
+                } else {
+                    anyhow::bail!(
+                        "specify --peer <host>, --dir <path>, or --s3 s3://<bucket>/<prefix>"
+                    );
+                }
+            }
+            SyncCmd::ImportLegacy {
+                device,
+                ccusage,
+                meta,
+            } => {
+                let mut store = IndexStore::open(&cfg.index_path)?;
+                let s = import_legacy_v03(&mut store, &device, &ccusage, &meta)?;
+                println!(
+                    "imported legacy v0.3 cache for {device}: {} sessions, {} breakdowns",
+                    s.sessions, s.turns
+                );
+            }
+            SyncCmd::Peers => {
+                let store = IndexStore::open_readonly(&cfg.index_path)?;
+                let peers = store.list_sync_peers()?;
+                if peers.is_empty() {
+                    println!("no sync peers recorded yet");
+                } else {
+                    let mut table = Table::new();
+                    table.load_preset(UTF8_BORDERS_ONLY);
+                    table.set_header(vec!["Device", "Transport", "Endpoint", "Cursor", "Schema"]);
+                    for p in peers {
+                        table.add_row(vec![
+                            p.device_id,
+                            p.transport,
+                            p.endpoint,
+                            p.last_cursor.to_string(),
+                            format!("v{}", p.schema_version),
+                        ]);
+                    }
+                    println!("{table}");
+                }
+            }
+        },
+        Commands::Init { force } => {
+            let cdir = config_dir();
+            std::fs::create_dir_all(&cdir)?;
+            let proj = cdir.join("projects.toml");
+            if !proj.exists() || force {
+                std::fs::write(
+                    &proj,
+                    "# Map folders and remotes to orgs/products/repos.\n[orgs]\n[discovery]\norg_dirs = [\"~/Projects\"]\n",
+                )?;
+                println!("wrote {}", proj.display());
+            } else {
+                println!("exists  {} (use --force to overwrite)", proj.display());
+            }
+            let dev = cdir.join("devices.toml");
+            if !dev.exists() || force {
+                std::fs::write(
+                    &dev,
+                    "# Configure SSH peers, shared folder, or S3/R2 bucket.\n[sync]\n",
+                )?;
+                println!("wrote {}", dev.display());
+            } else {
+                println!("exists  {} (use --force to overwrite)", dev.display());
+            }
+        }
+        Commands::Group {
+            manifest,
+            no_refresh,
+        } => {
+            let pricing = PricingResolver::load_default()?;
+            let store = open_and_maybe_refresh(&cfg, &pricing, !no_refresh)?;
+            let target_path = manifest
+                .clone()
+                .unwrap_or_else(|| config_dir().join("projects.toml"));
+            let mut m = if target_path.is_file() {
+                ProjectsManifest::load(&target_path)?
+            } else {
+                ProjectsManifest::default()
+            };
+            let resolver = ManifestResolver::new(m.clone());
+            let rep = query_report(&store, &resolver, "repo", &QueryFilter::default())?;
+            if rep.unmapped_paths.is_empty() {
+                println!("no unmapped folders found");
+                return Ok(());
+            }
+            let stdin = io::stdin();
+            let mut added = 0usize;
+            for (path, cost) in rep.unmapped_paths.iter().take(15) {
+                if path == "(no cwd)" {
+                    continue;
+                }
+                print!(
+                    "\nUnmapped: {path} (${cost:.2})\nAssign org/product/repo (blank to skip, 'q' to quit): "
+                );
+                io::stdout().flush()?;
+                let mut line = String::new();
+                stdin.lock().read_line(&mut line)?;
+                let trimmed = line.trim();
+                if trimmed.eq_ignore_ascii_case("q") {
+                    break;
+                }
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let parts: Vec<&str> = trimmed.split('/').collect();
+                if parts.len() < 2 {
+                    println!("expected org/product or org/product/repo, skipping");
+                    continue;
+                }
+                let org = parts[0].to_string();
+                let product = parts[1].to_string();
+                let repo = parts.get(2).copied().unwrap_or(parts[1]).to_string();
+                m.repos.push(burnlog_core::config::RepoEntry {
+                    org,
+                    product,
+                    repo,
+                    remotes: Vec::new(),
+                    paths: vec![path.clone()],
+                    names: Vec::new(),
+                });
+                added += 1;
+            }
+            if added > 0 {
+                m.save(&target_path)?;
+                println!("saved {added} new mapping(s) to {}", target_path.display());
+            }
+        }
+        Commands::Doctor => run_doctor(&cfg)?,
+        Commands::Pricing { action } => match action {
+            PricingCmd::Update => {
+                let snap = update_pricing_cache()?;
+                println!(
+                    "updated pricing cache ({} models) at {}",
+                    snap.models.len(),
+                    pricing_cache_path().display()
+                );
+            }
+            PricingCmd::List { filter, limit } => {
+                let pricing = PricingResolver::load_default()?;
+                println!(
+                    "source: {} ({} entries)",
+                    pricing.snapshot_source(),
+                    pricing.model_count()
+                );
+                let mut table = Table::new();
+                table.load_preset(UTF8_BORDERS_ONLY);
+                table.set_header(vec![
+                    "Model", "In $/1M", "Out $/1M", "CR $/1M", "CW5 $/1M", "CW1 $/1M", "Origin",
+                ]);
+                for (name, p, src) in pricing
+                    .list_models(filter.as_deref())
+                    .into_iter()
+                    .take(limit)
+                {
+                    table.add_row(vec![
+                        Cell::new(name),
+                        Cell::new(fmt_opt(p.input_per_m)),
+                        Cell::new(fmt_opt(p.output_per_m)),
+                        Cell::new(fmt_opt(p.cache_read_per_m)),
+                        Cell::new(fmt_opt(p.cache_write_5m_per_m)),
+                        Cell::new(fmt_opt(p.cache_write_1h_per_m)),
+                        Cell::new(src),
+                    ]);
+                }
+                println!("{table}");
+            }
+            PricingCmd::Show { model } => {
+                let pricing = PricingResolver::load_default()?;
+                match pricing.lookup(&model) {
+                    Some((p, src)) => {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "model": model,
+                                "origin": src,
+                                "price_usd_per_1m": p
+                            }))?
+                        );
+                    }
+                    None => anyhow::bail!("no pricing entry found for model '{model}'"),
+                }
+            }
+        },
+    }
+    Ok(())
+}
+
+fn run_doctor(cfg: &BurnlogConfig) -> Result<()> {
+    let roots = DiscoveryRoots::from_env();
+    let checks = [
+        ("claude", &roots.claude_projects),
+        ("codex", &roots.codex_home),
+        ("antigravity", &roots.antigravity_dir),
+        ("gemini", &roots.gemini_tmp),
+        ("copilot", &roots.copilot_home),
+        ("opencode", &roots.opencode_dir),
+        ("lmstudio", &roots.lmstudio_conversations),
+    ];
+    println!("burnlog doctor (device: {})", cfg.device_id);
+    for (name, path) in checks {
+        let state = if path.exists() { "ok" } else { "missing" };
+        println!("  root {:<12} {:<8} {}", name, state, path.display());
+    }
+    let claude_settings = roots.home.join(".claude").join("settings.json");
+    if let Ok(raw) = std::fs::read_to_string(&claude_settings)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let Some(days) = val.get("cleanupPeriodDays").and_then(|v| v.as_u64())
+    {
+        println!("  warning: Claude cleanupPeriodDays={days} (auto-deletes old transcripts)");
+    }
+    if cfg.index_path.is_file() {
+        let store = IndexStore::open_readonly(&cfg.index_path)?;
+        let integ = store.integrity_check()?;
+        let unpriced: i64 = store.conn().query_row(
+            "SELECT COUNT(*) FROM turns WHERE is_unpriced != 0",
+            [],
+            |r| r.get(0),
+        )?;
+        let peers = store.list_sync_peers()?;
+        println!(
+            "  index {} ({integ}) | unpriced turns: {unpriced} | sync peers: {}",
+            cfg.index_path.display(),
+            peers.len()
+        );
+    } else {
+        println!(
+            "  index {} (not created yet; run `burnlog refresh`)",
+            cfg.index_path.display()
+        );
     }
     Ok(())
 }

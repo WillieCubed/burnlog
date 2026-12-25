@@ -20,7 +20,7 @@ pub struct QueryFilter {
 }
 
 impl QueryFilter {
-    fn bounds_ms(&self) -> (Option<i64>, Option<i64>) {
+    pub fn bounds_ms(&self) -> (Option<i64>, Option<i64>) {
         let since_ms = self.since.as_deref().and_then(parse_date_start_ms);
         let until_ms = self.until.as_deref().and_then(parse_date_end_ms);
         (since_ms, until_ms)

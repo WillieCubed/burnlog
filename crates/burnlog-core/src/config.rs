@@ -93,8 +93,13 @@ impl ProjectsManifest {
     }
 
     pub fn load_default() -> Option<(PathBuf, Self)> {
+        let base = crate::paths::local_home();
         let candidates = [
             config_dir().join("projects.toml"),
+            PathBuf::from(&base)
+                .join(".config")
+                .join("token-cost")
+                .join("projects.toml"),
             PathBuf::from("projects.toml"),
         ];
         for cand in candidates {
