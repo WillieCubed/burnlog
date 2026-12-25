@@ -6,14 +6,31 @@ import sys
 from collections import defaultdict
 
 from .common import fmt_tok, fmt_usd
-from .resolve import allocate_splits, dedupe_sessions, resolve_session
+from .resolve import allocate_splits, dedupe_sessions, resolve_session_with_fallback
 
 
-def aggregate(manifest, devices, *, since="", until="", device_filter="", agent_filter="", level="repo"):
+def aggregate(
+    manifest,
+    devices,
+    *,
+    since="",
+    until="",
+    device_filter="",
+    agent_filter="",
+    level="repo",
+    include_undated=False,
+):
     for dev in devices:
-        manifest.add_discovered_remotes(dev["meta"].get("git_remotes"))
+        manifest.add_discovered_remotes(dev["meta"].get("git_remotes"), host_home=dev["meta"].get("home"))
 
-    deduped, dup_count = dedupe_sessions(devices, agent_filter=agent_filter, since=since, until=until)
+    deduped, dup_count = dedupe_sessions(
+        devices,
+        agent_filter=agent_filter,
+        since=since,
+        until=until,
+        device_filter=device_filter,
+        include_undated=include_undated,
+    )
     records = []
     unmapped_debug = defaultdict(lambda: {"cost": 0.0, "sessions": 0.0, "agents": set()})
     recon_cc = defaultdict(float)
@@ -23,6 +40,8 @@ def aggregate(manifest, devices, *, since="", until="", device_filter="", agent_
     lmstudio_summary = []
 
     for dev in devices:
+        if device_filter and dev["device"] != device_filter:
+            continue
         tot = dev["ccusage"].get("totals") or {}
         estimated_models.update(tot.get("estimatedModels") or [])
         unpriced_models.update(tot.get("unpricedModels") or [])
@@ -32,17 +51,24 @@ def aggregate(manifest, devices, *, since="", until="", device_filter="", agent_
 
     for (ag, csid), item in deduped.items():
         dev = item["device"]
-        if device_filter and dev != device_filter:
-            continue
         row = item["row"]
         cost = float(row.get("totalCost") or 0.0)
         toks = int(row.get("totalTokens") or 0)
         recon_cc[(dev, ag)] += cost
 
-        target, attr, extra, dbg = resolve_session(manifest, item["meta"], ag, csid)
+        (target, attr, extra, dbg), used_meta = resolve_session_with_fallback(manifest, item, ag, csid)
         if target is None and attr == "turn_split":
-            umb, splits = extra
-            for part in allocate_splits(manifest, umb, splits, row):
+            umb = extra[0]
+            splits = extra[1]
+            splits_by_model = extra[2] if len(extra) >= 3 else None
+            for part in allocate_splits(
+                manifest,
+                umb,
+                splits,
+                row,
+                splits_by_model=splits_by_model,
+                host_home=used_meta.get("home"),
+            ):
                 part.update({"device": dev, "agent": ag})
                 records.append(part)
                 recon_attr[(dev, ag)] += part["cost"]

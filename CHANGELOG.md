@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Made cache refreshes atomic (temp file, JSON/schema validation, `os.replace()`), added strict `ccusage` schema validation, added `config_hash` / `schema_version` invalidation so `projects.toml` edits refresh `meta.json` only, and parallelized collection across devices and collectors.
+- Replaced POSIX `base64 -d` subshell config transport with URL-safe `--config-b64`, normalized collector and manifest paths to portable `~/...` strings across hosts, removed hardcoded repo basenames in favor of `ambiguous_repo_names`, honored `CODEX_HOME` in `resolve_actual_rollout()`, and replaced `hostname -s` calls with `socket.gethostname().split(".")[0]`.
+- Merged nested Claude subagent splits directly into their parent session inside `collect_claude()` and stopped emitting dead `{parent_sid}::sub::{sid}` metadata entries.
+- Keyed umbrella and tool-call splits by model (`splits_by_model`) and allocated each model's exact `ccusage` `modelBreakdowns` cost strictly across that model's turns, keeping legacy `splits`-only caches readable.
+- Added Python 3.14 stdlib `compression.zstd` in-process decompression with `zstd -dc` fallback in `common.py`, `collect_meta.py`, and `collect_hours.py`, and updated `doctor` to recognize it.
+- Fixed `collect_hours.py` year regex (`20\d\d`), 64-byte carry-over across 4 MB chunks, agent environment variable overrides, `open_sqlite_ro()`, and OpenCode `session` fallback.
+- Fixed `--since`/`--until` filtering to exclude undated sessions by default (adding `--include-undated`), filtered `--device` before cross-device deduplication, added `alt_metas` fallback on `missing-meta`, and made exact cost ties deterministic by device name.
+- Fixed `burnlog tools --device <remote>` to reject non-local devices, made `burnlog hours --refresh` refresh `ccusage` alongside hours, added Codex `token_usage_record` compaction handling in `tools.py`, and removed the stray untracked repo-root directory.
+
 ## 0.3.0 - 2026-12-22
 
 - Renamed the project, repository, Python package (`src/burnlog/`), CLI entrypoint (`bin/burnlog`), and default config/cache paths from `token-cost` to `burnlog`.
