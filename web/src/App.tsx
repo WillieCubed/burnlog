@@ -17,6 +17,29 @@ import {
   fmtUsd,
   getJson,
 } from "./api";
+import {
+  IconAlertTriangle,
+  IconArrowDown,
+  IconArrowRight,
+  IconArrowUp,
+  IconBarChart,
+  IconCheck,
+  IconChevronRight,
+  IconClock,
+  IconCopy,
+  IconDollar,
+  IconFolder,
+  IconGauge,
+  IconGitCommit,
+  IconInfo,
+  IconLaptop,
+  IconLayers,
+  IconRefresh,
+  IconSearch,
+  IconTerminal,
+  IconX,
+  IconZap,
+} from "./icons";
 
 type Tab = "overview" | "projects" | "sessions" | "bloat" | "roi";
 type DrawerMode = "timeline" | "peak" | "first";
@@ -134,7 +157,7 @@ function SortHeader<K extends string>({
     <th class={align} aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
       <button type="button" class={active ? "sort-btn active" : "sort-btn"} onClick={() => onSort(col)}>
         <span>{label}</span>
-        {active && <span class="sort-arrow">{sortDir === "asc" ? "↑" : "↓"}</span>}
+        {active && (sortDir === "asc" ? <IconArrowUp size={12} /> : <IconArrowDown size={12} />)}
       </button>
     </th>
   );
@@ -283,15 +306,16 @@ export function App() {
           <nav class="nav" aria-label="Primary">
             {(
               [
-                ["overview", "Overview"],
-                ["projects", "Projects"],
-                ["sessions", "Sessions"],
-                ["bloat", "Bloat & Tools"],
-                ["roi", "ROI & Devices"],
-              ] as [Tab, string][]
-            ).map(([id, label]) => (
+                ["overview", "Overview", <IconBarChart size={15} />],
+                ["projects", "Projects", <IconFolder size={15} />],
+                ["sessions", "Sessions", <IconTerminal size={15} />],
+                ["bloat", "Bloat & Tools", <IconLayers size={15} />],
+                ["roi", "ROI & Devices", <IconGitCommit size={15} />],
+              ] as const
+            ).map(([id, label, icon]) => (
               <button key={id} class={tab === id ? "active" : ""} onClick={() => setTab(id)}>
-                {label}
+                {icon}
+                <span>{label}</span>
               </button>
             ))}
           </nav>
@@ -302,7 +326,8 @@ export function App() {
               disabled={refreshing}
               onClick={handleRefresh}
             >
-              {refreshing ? "Indexing…" : "Refresh index"}
+              <IconRefresh size={15} />
+              <span>{refreshing ? "Indexing…" : "Refresh index"}</span>
             </button>
           </div>
         </div>
@@ -361,13 +386,16 @@ export function App() {
               </select>
             )}
             {tab === "sessions" && (
-              <input
-                type="search"
-                aria-label="Filter sessions"
-                placeholder="Filter sessions…"
-                value={search}
-                onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
-              />
+              <div class="search-wrap">
+                <IconSearch size={15} class="search-icon" />
+                <input
+                  type="search"
+                  aria-label="Filter sessions"
+                  placeholder="Filter sessions…"
+                  value={search}
+                  onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
+                />
+              </div>
             )}
           </div>
         </div>
@@ -478,24 +506,39 @@ function OverviewView({
     <>
       <div class="grid-kpi">
         <div class="card">
-          <div class="kpi-label">API-equivalent spend</div>
+          <div class="kpi-label">
+            <IconDollar size={14} />
+            <span>API-equivalent spend</span>
+          </div>
           <div class="kpi-value">{fmtUsd(data.total_cost_usd)}</div>
           <div class="kpi-sub">
             {fmtNum(data.total_sessions)} sessions · {fmtTok(data.total_tokens)} tokens
           </div>
         </div>
         <div class="card">
-          <div class="kpi-label">Active wall-clock hours</div>
+          <div class="kpi-label">
+            <IconClock size={14} />
+            <span>Active wall-clock hours</span>
+          </div>
           <div class="kpi-value">{fmtNum(data.hours.wall_clock_hours, 1)}h</div>
           <div class="kpi-sub">{fmtNum(data.hours.session_hours, 1)} session-hours</div>
         </div>
-        <div class="card">
-          <div class="kpi-label">Avg concurrency</div>
+        <div
+          class="card"
+          title="Session-hours divided by wall-clock hours (bridging gaps up to 15 min)"
+        >
+          <div class="kpi-label">
+            <IconZap size={14} />
+            <span>Parallel sessions</span>
+          </div>
           <div class="kpi-value">{fmtNum(data.hours.avg_concurrency, 2)}x</div>
-          <div class="kpi-sub">15-minute idle bridge</div>
+          <div class="kpi-sub">avg active sessions at once</div>
         </div>
         <div class="card">
-          <div class="kpi-label">Spend per wall hour</div>
+          <div class="kpi-label">
+            <IconGauge size={14} />
+            <span>Spend per wall hour</span>
+          </div>
           <div class="kpi-value">{fmtUsd(data.hours.usd_per_wall_hour)}</div>
           <div class="kpi-sub">{fmtUsd(data.hours.usd_per_session_hour)} / session-hr</div>
         </div>
@@ -520,7 +563,8 @@ function OverviewView({
                   class="btn btn-compact"
                   onClick={() => onFilterFromDay(pinnedDay.key)}
                 >
-                  Filter from {pinnedDay.key}
+                  <span>Filter from {pinnedDay.key}</span>
+                  <IconArrowRight size={14} />
                 </button>
               )}
             </div>
@@ -657,8 +701,14 @@ function ProjectsView({
           <div class="panel-head-actions">
             <h2 class="panel-title">Spend by {data.level}</h2>
             {scopePrefix && (
-              <button type="button" class="chip" onClick={onClearScope}>
-                {scopePrefix.slice(0, -1)} ×
+              <button
+                type="button"
+                class="chip"
+                aria-label={`Clear scope ${scopePrefix.slice(0, -1)}`}
+                onClick={onClearScope}
+              >
+                <span>{scopePrefix.slice(0, -1)}</span>
+                <IconX size={13} />
               </button>
             )}
           </div>
@@ -722,7 +772,12 @@ function ProjectsView({
                         : undefined
                     }
                   >
-                    <td>{r.label}</td>
+                    <td>
+                      <span class="cell-with-icon">
+                        <span>{r.label}</span>
+                        {drillable && <IconChevronRight size={14} class="row-chev" />}
+                      </span>
+                    </td>
                     <td style="min-width:140px;">
                       <div class="meter">
                         <div
@@ -763,7 +818,8 @@ function ProjectsView({
                       type="button"
                       onClick={() => onCopy(p)}
                     >
-                      {copiedPath === p ? "Copied" : "Copy TOML"}
+                      {copiedPath === p ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                      <span>{copiedPath === p ? "Copied" : "Copy TOML"}</span>
                     </button>
                   </td>
                 </tr>
@@ -1059,7 +1115,12 @@ function BloatView({
                           }
                         }}
                       >
-                        <td class="mono">{c.category}</td>
+                        <td class="mono">
+                          <span class="cell-with-icon">
+                            <IconChevronRight size={14} class={open ? "chev open" : "chev"} />
+                            <span>{c.category}</span>
+                          </span>
+                        </td>
                         <td class="num">{fmtNum(c.calls)}</td>
                         <td class="num">{fmtNum(c.injected_mb, 1)}</td>
                         <td class="num">{fmtUsd(c.attributed_bloat_usd)}</td>
@@ -1115,7 +1176,11 @@ function BloatView({
                     : "info";
               return (
                 <div class="audit-item" key={f.kind}>
-                  <span class={`badge ${cls}`}>{f.severity}</span> <strong>{f.summary}</strong>
+                  <span class={`badge ${cls}`}>
+                    {cls === "info" ? <IconInfo size={12} /> : <IconAlertTriangle size={12} />}
+                    <span>{f.severity}</span>
+                  </span>{" "}
+                  <strong>{f.summary}</strong>
                   <div class="muted" style="font-size:13px; margin-top:4px;">
                     {f.detail}
                   </div>
@@ -1230,7 +1295,12 @@ function RoiView({
                       }
                     }}
                   >
-                    <td class="mono">{r.repo_label}</td>
+                    <td class="mono">
+                      <span class="cell-with-icon">
+                        <span>{r.repo_label}</span>
+                        <IconChevronRight size={14} class="row-chev" />
+                      </span>
+                    </td>
                     <td class="num">{fmtUsd(r.spend_usd)}</td>
                     <td class="num">{fmtNum(r.commits)}</td>
                     <td class="num">{r.cost_per_commit !== null ? fmtUsd(r.cost_per_commit) : "—"}</td>
@@ -1247,8 +1317,10 @@ function RoiView({
 
       <div class="card">
         <h2 class="panel-title">Devices &amp; sync peers</h2>
-        <p class="muted" style="font-size:14px; margin-top:0;">
-          Local device: <strong class="mono">{devices.local_device}</strong>
+        <p class="muted device-line" style="font-size:14px;">
+          <IconLaptop size={15} />
+          <span>Local device:</span>
+          <strong class="mono">{devices.local_device}</strong>
         </p>
         {devices.peers.length === 0 ? (
           <div class="empty-state" style="padding:20px;">
@@ -1394,8 +1466,14 @@ function SessionDrawer({ detail, onClose }: { detail: SessionDetailResp; onClose
               {detail.session_key}
             </div>
           </div>
-          <button class="btn" type="button" onClick={onClose}>
-            Close
+          <button
+            class="icon-btn"
+            type="button"
+            aria-label="Close"
+            title="Close (Esc)"
+            onClick={onClose}
+          >
+            <IconX size={16} />
           </button>
         </div>
 
@@ -1487,13 +1565,20 @@ function SessionDrawer({ detail, onClose }: { detail: SessionDetailResp; onClose
                     >
                       <td class="num muted">{fmtNum(idx + 1)}</td>
                       <td class="mono">
-                        {turn.model}{" "}
-                        {compacted && <span class="badge warning">compact</span>}{" "}
-                        {expandable && (
-                          <span class="badge">
-                            {calls.length} {calls.length === 1 ? "tool" : "tools"}
+                        <span class="cell-with-icon">
+                          {expandable && (
+                            <IconChevronRight size={14} class={open ? "chev open" : "chev"} />
+                          )}
+                          <span>
+                            {turn.model}{" "}
+                            {compacted && <span class="badge warning">compact</span>}{" "}
+                            {expandable && (
+                              <span class="badge">
+                                {calls.length} {calls.length === 1 ? "tool" : "tools"}
+                              </span>
+                            )}
                           </span>
-                        )}
+                        </span>
                       </td>
                       <td>
                         <div class="ctx-cell">
