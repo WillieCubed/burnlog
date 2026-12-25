@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "preact/hooks";
 import { fmtNum, fmtTok, fmtUsd } from "./api";
+import { RichTooltip, splitScopedLabel } from "./ui";
 
 export const CHART_COLORS = [
   "var(--wc-chart-1)",
@@ -249,9 +250,9 @@ export function SunburstChart({
           <div class="sunburst-center-val">
             {fmtUsd(hovered ? hovered.value : total).replace(/\.00$/, "")}
           </div>
-          <div class="sunburst-center-sub">
-            {hovered ? `${hovered.pct.toFixed(1)}% share` : "Click ring to drill"}
-          </div>
+          {hovered && (
+            <div class="sunburst-center-sub">{hovered.pct.toFixed(1)}% share</div>
+          )}
         </div>
       </div>
 
@@ -752,9 +753,15 @@ export function ContextSawtoothChart({
   const xTickValues = [0, Math.round(maxTurn * 0.25), Math.round(maxTurn * 0.5), Math.round(maxTurn * 0.75), maxTurn];
 
   return (
-    <div class="sawtooth-card">
-      <div class="sawtooth-head">
-        <span class="sawtooth-title">Context window over turns</span>
+    <div class="card">
+      <div class="panel-head">
+        <span class="panel-title-wrap">
+          <h2 class="panel-title">Context window</h2>
+          <RichTooltip
+            title="Context window over turns"
+            body="Total prompt tokens sent on each turn. Scrub to inspect a turn or click to jump to it below. Clay dots mark compaction drops."
+          />
+        </span>
         {activePoint ? (
           <span class="chart-readout">
             Turn <strong>#{fmtNum(activePoint.idx + 1)}</strong> ·{" "}
@@ -764,7 +771,7 @@ export function ContextSawtoothChart({
           </span>
         ) : (
           <span class="chart-readout">
-            Scrub chart to inspect · <span class="dot-legend" /> compaction drop
+            <span class="dot-legend" /> Compaction
           </span>
         )}
       </div>
@@ -1015,22 +1022,24 @@ export function RoiScatterChart({
   const isoRates = [1, 5, 20];
   const labelBounds = { left: padL + 4, right: W - padR - 4, top: padT + 4, bottom: padT + plotH - 4 };
 
+  const activeScoped = activeRow ? splitScopedLabel(activeRow.repo_label) : null;
+  const scatterTipBody = `Compares attributed token spend against git commits on a logarithmic scale. Dashed lines mark $1, $5, and $20 per commit. Click a dot to filter sessions.${omittedCount > 0 ? ` Excludes ${omittedCount} unmapped or sub-dollar row${omittedCount === 1 ? "" : "s"}.` : ""}`;
+
   return (
-    <div class="scatter-wrap" onMouseLeave={() => onHover(null)}>
+    <div class="card scatter-wrap" onMouseLeave={() => onHover(null)}>
       <div class="panel-head">
-        <span class="scatter-sub">Spend vs. commits (log–log scale)</span>
-        {activeRow ? (
+        <span class="panel-title-wrap">
+          <h2 class="panel-title">Spend vs. commits</h2>
+          <RichTooltip title="Spend vs. commits" body={scatterTipBody} />
+        </span>
+        {activeRow && activeScoped && (
           <span class="chart-readout">
-            <span class="mono">{activeRow.repo_label}</span> ·{" "}
+            <strong>{activeScoped.primary}</strong>
+            {activeScoped.secondary ? ` (${activeScoped.secondary})` : ""} ·{" "}
             <strong>{fmtUsd(activeRow.spend_usd)}</strong> · {fmtNum(activeRow.commits)} commits ·{" "}
             <strong>
               {activeRow.cost_per_commit !== null ? `${fmtUsd(activeRow.cost_per_commit)}/commit` : "—"}
             </strong>
-          </span>
-        ) : (
-          <span class="chart-readout">
-            Dashed diagonals mark $1, $5, and $20 per commit · Click a dot to filter sessions
-            {omittedCount > 0 ? ` · ${omittedCount} unmapped or < $1 omitted` : ""}
           </span>
         )}
       </div>
@@ -1170,7 +1179,7 @@ export function RoiScatterChart({
         })}
 
         <text x={padL + plotW / 2} y={H - 4} text-anchor="middle" class="svg-axis-title">
-          Commits (log)
+          Commits
         </text>
       </svg>
     </div>
