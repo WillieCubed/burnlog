@@ -11,6 +11,7 @@ reports/
 *.json
 !projects.example.toml
 !devices.example.toml
+!pricing.example.toml
 !crates/burnlog-pricing/snapshots/*.json
 !crates/*/tests/fixtures/**/*.json
 !web/package.json

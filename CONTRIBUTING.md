@@ -1,26 +1,26 @@
 # Contributing
 
-`burnlog` stays deliberately small and dependency-free so collectors run on stock macOS and Linux hosts with no package installation.
+Thank you for contributing to `burnlog`.
 
-## Layout
+## Prerequisites
 
-- `src/burnlog/` holds the Python 3.11+ package (`cli.py`, `common.py`, `manifest.py`, `resolve.py`, `cache.py`, `report.py`, `tools.py`, `hours.py`, `top.py`, `setup.py`).
-- `src/burnlog/remote/` holds standalone Python 3.9+ scripts (`collect_meta.py`, `collect_hours.py`) piped directly over SSH with zero remote imports.
-- `tests/` mirrors module boundaries using stdlib `unittest`.
+- Rust stable (`edition = "2024"`) with `rustfmt` and `clippy`
+- Node.js 22+ and `npm` (for building the embedded web UI under `web/`)
 
-## Ground rules
+## Checks before opening a pull request
 
-- **Standard library only.** Keep `src/burnlog/remote/*.py` compatible with Python 3.9+, and keep the package compatible with Python 3.11+ (`tomllib`).
-- **Read-only access to agent stores.** Never mutate, delete, or rewrite `~/.claude`, `~/.codex`, `~/.gemini`, `~/.copilot`, or `~/.local/share/opencode`.
-- **No personal data in the repository.** Keep real org names, repo paths, hostnames, and reports in `~/.config/burnlog/` and `~/.cache/burnlog/`.
-- **Exact reconciliation.** Every change to splitting, deduplication, or attribution must keep per-`(device, agent)` attributed cost equal to `ccusage` within `$0.01`.
-
-## Checks
-
-Run the same checks CI runs:
-
-```sh
-python3 -m compileall -q src tests
-PYTHONPATH=src python3 -m unittest discover -s tests -v
-shellcheck run.sh bin/burnlog
+```bash
+cd web && npm ci && npm run typecheck && npm run build
+cd ..
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
+
+## Public repository hygiene
+
+Fixtures, tests, snapshots, commit messages, and documentation must contain only generic placeholders (such as `model-a`, `model-b`, `org-a`, `repo-a`, and `/workspace/org-a/repo-a`). Never commit local usernames, hostnames, private org/repo names, transcripts, or real spend totals.
+
+## Commit conventions
+
+Use Conventional Commits with scopes declared in `commit-scopes.conf`. Use `dx` for CI, documentation, test, and repository tooling changes (do not use `ci` as a scope).

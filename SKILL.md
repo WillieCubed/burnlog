@@ -1,35 +1,27 @@
 ---
 name: burnlog
-description: >-
-  Inspect multi-device AI coding-agent token usage, API-equivalent USD cost,
-  most expensive sessions, active wall-clock hours, and CI/log tool waste via
-  the `burnlog` CLI.
+description: Profile AI coding agent token spend, active hours, causal context bloat, tool-call waste, and git/PR ROI locally with the burnlog Rust CLI.
 ---
 
 # burnlog
 
-Use the unified CLI (`bin/burnlog` or `burnlog` if installed via `uv tool install .` / `pipx install .`). Prefer `--format json` when reading results programmatically.
+Use the local `burnlog` binary to query indexed spend and diagnostics across Claude Code, Codex, Antigravity, Gemini CLI, GitHub Copilot CLI, OpenCode, and LM Studio.
 
-## Commands
+## Common commands
 
-- **Check setup, SSH hosts, cache age, and auto-delete settings:**
-  `burnlog doctor --format json`
-- **Bootstrap configs on a new machine:**
-  `burnlog init --root ~/Projects` (add `--dry-run` to preview without writing `~/.config/burnlog/`).
-- **Org / product / repo spend (reconciled against `ccusage`):**
-  `burnlog report --level product --format json`
-  Add `--refresh` to re-collect, or `--max-age 6h` to refresh only stale caches. Filter with `--since`, `--until`, `--device`, `--agent`, and `--min-cost`.
-- **Interactively assign top unmapped paths (human terminal):**
-  `burnlog group` (add `--dry-run` to preview TOML additions).
-- **Most expensive sessions and what they were about:**
-  `burnlog top --limit 10 --format json`
-- **Unioned wall-clock active hours, concurrency, and USD/hour across all devices:**
-  `burnlog hours --format json`
-- **Tool-call spend, execution time, output bloat, and CI-polling share (local device):**
-  `burnlog tools --min-cost 25 --max-sessions 400 --format json`
+- `burnlog refresh` — incrementally index local agent logs into SQLite WAL storage.
+- `burnlog statusline` — print compact today / 5-hour block spend in under 20 ms without refreshing.
+- `burnlog daily|weekly|monthly|session [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--device NAME] [--source AGENT] [--plan NAME] [--format json|csv|table]` — roll up token usage and API-equivalent cost.
+- `burnlog blocks` — inspect 5-hour billing windows and live burn-rate projections.
+- `burnlog report --level org|product|repo [--format json]` — attribute spend across orgs, products, and repos with exact reconciliation (`delta=0.0000`).
+- `burnlog top [--limit 20]` — list the most expensive sessions.
+- `burnlog hours [--gap-minutes 15]` — report wall-clock hours, session-hours, concurrency ratio, and spend per hour.
+- `burnlog tools [--format json]` — break down direct spend, error rate, duration, payload MB, and CI polling/log waste by tool category.
+- `burnlog bloat [--format json]` — attribute downstream context-carry cost causally to prior tool outputs while conserving total session cost.
+- `burnlog roi [--with-prs] [--format json]` — join session spend with local git commits and optional merged PRs.
+- `burnlog audit [--format json]` — detect runaway CI poll loops, oversized screenshots, unpriced models, and retention settings.
+- `burnlog sync push|pull` — sync zero-prompt `burnlog-bundle-v1` archives over SSH, shared folders, or S3/R2.
+- `burnlog doctor` — verify agent roots, unpriced turn counts, retention settings, sync peers, and SQLite integrity.
+- `burnlog ui [--port 4319] [--no-open]` — launch the embedded local web UI on `127.0.0.1`.
 
-## Rules
-
-- Never modify or delete files inside `~/.claude`, `~/.codex`, `~/.gemini`, `~/.copilot`, or `~/.local/share/opencode`.
-- Always report `reconciliation` deltas, `unmapped` totals, `estimated_models`, and `unpriced_models` from `report --format json`.
-- Keep personal `projects.toml`, `devices.toml`, and cached reports outside the repository under `~/.config/burnlog/` and `~/.cache/burnlog/`.
+Pass `--no-refresh` when chaining multiple queries against an already-fresh index.

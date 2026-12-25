@@ -4,54 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:
-    inputs:
-      run_macos:
-        description: "Run macOS matrix jobs manually"
-        type: boolean
-        default: false
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.13"]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Compile package and tests
-        run: python -m compileall -q src tests
-      - name: Run unit tests
-        env:
-          PYTHONPATH: src
-        run: python -m unittest discover -s tests -v
-
-  test-macos:
-    if: github.event_name == 'workflow_dispatch' && inputs.run_macos
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - name: Compile and test on macOS
-        env:
-          PYTHONPATH: src
-        run: |
-          python -m compileall -q src tests
-          python -m unittest discover -s tests -v
-
-  shellcheck:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Run shellcheck
-        run: shellcheck run.sh bin/burnlog
-
   rust:
     runs-on: ubuntu-latest
     steps:
