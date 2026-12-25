@@ -1,14 +1,17 @@
-# Copy to ~/.config/burnlog/devices.toml and list your machines.
-# Optional override for cached per-device JSON reports (defaults to ~/.cache/burnlog/reports).
-# cache_dir = "~/.cache/burnlog/reports"
+# Copy to ~/.config/burnlog/devices.toml and configure peers or async sync storage.
 
 [[devices]]
-name = "desktop"
+name = "workstation"
 local = true
-ccusage_cmd = ["npx", "-y", "ccusage@latest", "session", "--json", "--by-agent"]
 
-[[devices]]
-name = "laptop"
-ssh_host = "laptop"
-# Use a login shell if node/npx/bun are managed by nvm, mise, or Homebrew.
-ccusage_cmd = ["zsh", "-lc", "npx -y ccusage@latest session --json --by-agent"]
+# Optional SSH peer pulled via `burnlog sync pull --peer laptop.local`
+# [[devices]]
+# name = "laptop"
+# ssh = "laptop.local"
+# burnlog_bin = "burnlog"
+
+[sync]
+# Shared folder transport (iCloud Drive, Syncthing, Dropbox, NFS)
+# folder = "~/Sync/burnlog"
+# S3/R2 object store transport (uses BURNLOG_S3_* or AWS_* credentials)
+# s3_uri = "s3://your-bucket/burnlog"

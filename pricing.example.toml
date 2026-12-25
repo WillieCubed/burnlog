@@ -1,0 +1,18 @@
+# Copy to ~/.config/burnlog/pricing.toml to override model prices or define flat-fee plans.
+# All prices are in USD per 1 million tokens.
+
+[models.model-a]
+in = 3.0
+out = 15.0
+cr = 0.3
+cw5 = 3.75
+cw1 = 6.0
+tier_at = 200000
+tier_in = 6.0
+tier_out = 22.5
+tier_cr = 0.6
+
+[plans.pro]
+label = "Monthly Pro Plan"
+monthly_usd = 20.0
+source = "claude"

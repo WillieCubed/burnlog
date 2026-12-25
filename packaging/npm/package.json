@@ -1,0 +1,16 @@
+{
+  "name": "burnlog-cli",
+  "version": "1.0.0",
+  "description": "Prebuilt binary wrapper for burnlog — AI coding agent spend, context bloat, and ROI profiler",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/WillieCubed/burnlog.git"
+  },
+  "bin": {
+    "burnlog": "bin/burnlog.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
