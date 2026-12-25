@@ -19,6 +19,14 @@ type Tab = "overview" | "projects" | "sessions" | "bloat" | "roi";
 type ThemePref = "auto" | "light" | "dark";
 type DrawerMode = "timeline" | "peak" | "first";
 
+const TAB_TITLES: Record<Tab, string> = {
+  overview: "Overview",
+  projects: "Projects",
+  sessions: "Sessions",
+  bloat: "Bloat & Tools",
+  roi: "ROI & Devices",
+};
+
 const THEME_STORAGE_KEY = "burnlog-theme";
 
 function readStoredTheme(): ThemePref {
@@ -192,22 +200,7 @@ export function App() {
       <header class="topbar">
         <div class="topbar-inner">
           <div class="brand">
-            <svg
-              class="brand-mark"
-              viewBox="0 0 64 64"
-              width="32"
-              height="32"
-              aria-hidden="true"
-            >
-              <rect width="64" height="64" rx="14" fill="#2f6f5e" />
-              <rect x="14" y="34" width="9" height="16" rx="3" fill="#f4f5ef" />
-              <rect x="27.5" y="16" width="9" height="34" rx="3" fill="#8fd1b8" />
-              <rect x="41" y="25" width="9" height="25" rx="3" fill="#1c231e" />
-            </svg>
-            <div class="brand-text">
-              <h1>burnlog</h1>
-              <span>local spend &amp; bloat profiler</span>
-            </div>
+            <h1>burnlog</h1>
           </div>
           <nav class="nav" aria-label="Primary">
             {(
@@ -234,7 +227,7 @@ export function App() {
               {themeLabel(theme)}
             </button>
             <button
-              class="btn btn-primary"
+              class="btn"
               type="button"
               disabled={refreshing}
               onClick={handleRefresh}
@@ -246,7 +239,9 @@ export function App() {
       </header>
 
       <main class="shell">
-        <div class="filters">
+        <div class="view-head">
+          <h2 class="view-title">{TAB_TITLES[tab]}</h2>
+          <div class="filters">
           <select
             aria-label="Filter by agent"
             value={source}
@@ -289,6 +284,7 @@ export function App() {
               onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
             />
           )}
+          </div>
         </div>
 
         {error && (
@@ -412,7 +408,7 @@ function ProjectsView({
       <div class="card">
         <div class="panel-head">
           <h2 class="panel-title">Spend by {data.level}</h2>
-          <span class="badge pill ok">delta={data.reconciliation_delta_usd.toFixed(4)}</span>
+          <span class="badge ok mono">delta={data.reconciliation_delta_usd.toFixed(4)}</span>
         </div>
         <div class="table-wrap">
           <table>
@@ -460,7 +456,11 @@ function ProjectsView({
                   <td class="mono">{p}</td>
                   <td class="num">{fmtUsd(usd)}</td>
                   <td class="num">
-                    <button class="btn btn-tonal" type="button" onClick={() => onCopy(p)}>
+                    <button
+                      class={copiedPath === p ? "btn btn-copied" : "btn"}
+                      type="button"
+                      onClick={() => onCopy(p)}
+                    >
                       {copiedPath === p ? "Copied" : "Copy TOML"}
                     </button>
                   </td>
@@ -546,7 +546,7 @@ function BloatView({
       <div class="card">
         <div class="panel-head">
           <h2 class="panel-title">Causal context cost decomposition</h2>
-          <span class="badge pill ok">delta={bloat.conservation_delta_usd.toFixed(4)}</span>
+          <span class="badge ok mono">delta={bloat.conservation_delta_usd.toFixed(4)}</span>
         </div>
         <div class="stack-bar">
           <div
@@ -778,9 +778,14 @@ function SessionDrawer({ detail, onClose }: { detail: SessionDetailResp; onClose
     }
     chosen.add(peakIdx);
     const compactionIndices = entries.filter((e) => e.compacted).map((e) => e.idx);
-    for (const idx of compactionIndices) {
-      if (chosen.size >= 120) break;
-      chosen.add(idx);
+    const maxExtra = 120 - chosen.size;
+    if (compactionIndices.length <= maxExtra) {
+      for (const idx of compactionIndices) chosen.add(idx);
+    } else if (maxExtra > 0) {
+      for (let i = 0; i < maxExtra; i++) {
+        const pick = Math.round((i * (compactionIndices.length - 1)) / Math.max(maxExtra - 1, 1));
+        chosen.add(compactionIndices[pick]);
+      }
     }
     return Array.from(chosen)
       .sort((a, b) => a - b)
