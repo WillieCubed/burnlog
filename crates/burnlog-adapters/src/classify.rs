@@ -1,0 +1,357 @@
+//! Deterministic tool-call categorization, timestamp parsing, and active-duration helpers.
+
+use std::sync::LazyLock;
+
+use chrono::{DateTime, NaiveDateTime};
+use regex::Regex;
+
+static CI_POLL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:\bgh\s+run\s+(?:watch|list)\b|\bgh\s+pr\s+checks\b|\bgh\s+event\s+listen\b|\bgh\s+api\b[^\n]*(?:actions/runs|check-runs|check-suites|commits/[^\s]+/status|statuses)|\bgh\s+run\s+view\b[^\n]*--json|\b(?:sleep\s+\d+.*gh\s+|while\b.*gh\s+(?:run|pr\s+checks))|\bmanage_task\b)",
+    )
+    .expect("valid CI_POLL_RE")
+});
+
+static CI_LOG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:\bgh\s+run\s+view\b[^\n]*--log|\bgh\s+api\b[^\n]*/logs\b|\b(?:cat|head|tail|grep|rg|less|sed|awk)\b[^\n]*\.log\b|\bdocker\s+(?:logs|compose\s+logs)\b|\badb\s+logcat\b|\bxcrun\s+simctl\s+spawn\b[^\n]*log\b)",
+    )
+    .expect("valid CI_LOG_RE")
+});
+
+static BUILD_TEST_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:\b(?:xcodebuild|gradle|\./gradlew|cargo\s+(?:build|test|check|clippy|nextest))\b|\b(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:build|test|lint|typecheck|check|verify)\b|\b(?:vitest|jest|pytest|go\s+test|swift\s+(?:build|test)|turbo\s+run|tsc|eslint|biome)\b|\bdocker\s+(?:build|compose\s+build)\b)",
+    )
+    .expect("valid BUILD_TEST_RE")
+});
+
+static SLEEP_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*sleep\s+\d+").expect("valid SLEEP_RE"));
+
+static GIT_PR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:git\s+(?:status|diff|log|fetch|rebase|push|pull|commit|add|restore|checkout|switch|branch|worktree|merge|stash|show|reset)|gh\s+pr\s+(?:create|merge|view|diff|edit|comment|list|ready|close)|gh\s+issue)\b",
+    )
+    .expect("valid GIT_PR_RE")
+});
+
+static FILE_SHELL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(?:cat|head|tail|sed|awk|rg|grep|find|ls|wc|stat|file|tree|nl|bat)\b")
+        .expect("valid FILE_SHELL_RE")
+});
+
+/// Categorized tool flags stored directly on `tool_calls`.
+#[derive(Debug, Clone, Copy)]
+pub struct ToolClass {
+    pub category: &'static str,
+    pub is_ci_poll: bool,
+    pub is_ci_log: bool,
+    pub is_sleep_wait: bool,
+}
+
+impl ToolClass {
+    pub const fn new(category: &'static str) -> Self {
+        Self {
+            category,
+            is_ci_poll: false,
+            is_ci_log: false,
+            is_sleep_wait: false,
+        }
+    }
+}
+
+/// Classify a shell command string into a single durable category.
+pub fn classify_bash(cmd: &str) -> ToolClass {
+    if cmd.is_empty() {
+        return ToolClass::new("other_shell");
+    }
+    if CI_POLL_RE.is_match(cmd) {
+        return ToolClass {
+            category: "ci_polling",
+            is_ci_poll: true,
+            is_ci_log: false,
+            is_sleep_wait: false,
+        };
+    }
+    if CI_LOG_RE.is_match(cmd) {
+        return ToolClass {
+            category: "ci_log_reading",
+            is_ci_poll: false,
+            is_ci_log: true,
+            is_sleep_wait: false,
+        };
+    }
+    // `gh run view <id>` without `--log` polls run status.
+    let low = cmd.to_ascii_lowercase();
+    if low.contains("gh run view") && !low.contains("--log") {
+        return ToolClass {
+            category: "ci_polling",
+            is_ci_poll: true,
+            is_ci_log: false,
+            is_sleep_wait: false,
+        };
+    }
+    if BUILD_TEST_RE.is_match(cmd) {
+        return ToolClass::new("build_and_test");
+    }
+    if SLEEP_RE.is_match(cmd) {
+        return ToolClass {
+            category: "sleep_wait",
+            is_ci_poll: false,
+            is_ci_log: false,
+            is_sleep_wait: true,
+        };
+    }
+    if GIT_PR_RE.is_match(cmd) {
+        return ToolClass::new("git_and_pr");
+    }
+    if FILE_SHELL_RE.is_match(cmd) {
+        return ToolClass::new("file_read_search");
+    }
+    ToolClass::new("other_shell")
+}
+
+/// Classify a Claude Code tool call using only its name and structured input.
+pub fn classify_claude_tool(name: &str, input: Option<&serde_json::Value>) -> ToolClass {
+    match name {
+        "Bash" => {
+            let cmd = input
+                .and_then(|v| v.get("command"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            classify_bash(cmd)
+        }
+        "Read" | "Glob" | "Grep" | "LS" | "WebFetch" | "WebSearch" => {
+            ToolClass::new("file_read_search")
+        }
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => ToolClass::new("file_edit_write"),
+        "Task" | "Agent" | "Skill" | "TaskOutput" | "TaskStop" => {
+            ToolClass::new("subagent_and_skill")
+        }
+        n if n.starts_with("mcp__") => ToolClass::new("mcp_tools"),
+        _ => ToolClass::new("other_tool"),
+    }
+}
+
+/// Classify a Codex tool call using its name and raw JSON/text input.
+pub fn classify_codex_tool(name: &str, raw_input: &str) -> ToolClass {
+    match name {
+        "shell" | "shell_command" | "exec" | "exec_command" | "local_shell" => {
+            let cmd = serde_json::from_str::<serde_json::Value>(raw_input)
+                .ok()
+                .and_then(|v| {
+                    for k in ["cmd", "command", "script"] {
+                        if let Some(s) = v.get(k).and_then(|x| x.as_str()) {
+                            return Some(s.to_string());
+                        }
+                        if let Some(arr) = v.get(k).and_then(|x| x.as_array()) {
+                            let joined: Vec<&str> = arr.iter().filter_map(|x| x.as_str()).collect();
+                            if !joined.is_empty() {
+                                return Some(joined.join(" "));
+                            }
+                        }
+                    }
+                    None
+                })
+                .unwrap_or_else(|| raw_input.to_string());
+            let low = cmd.to_ascii_lowercase();
+            if low.contains("view_image")
+                || low.contains("generated_images")
+                || (low.contains("screenshot") && (low.contains(".png") || low.contains("sharp")))
+            {
+                ToolClass::new("images_and_screenshots")
+            } else {
+                classify_bash(&cmd)
+            }
+        }
+        "apply_patch" | "edit" | "write" => ToolClass::new("file_edit_write"),
+        "spawn_agent" | "wait_agent" | "send_input" | "close_agent" => {
+            ToolClass::new("subagent_and_skill")
+        }
+        "view_image" => ToolClass::new("images_and_screenshots"),
+        "read_file" | "search" => ToolClass::new("file_read_search"),
+        _ => ToolClass::new("other_tool"),
+    }
+}
+
+/// Parse RFC3339, SQLite datetime, or numeric epoch (seconds or ms) into UTC epoch ms.
+pub fn parse_timestamp_ms(val: Option<&serde_json::Value>) -> i64 {
+    let Some(v) = val else { return 0 };
+    match v {
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                if i > 10_000_000_000 { i } else { i * 1000 }
+            } else if let Some(f) = n.as_f64() {
+                if f > 10_000_000_000.0 {
+                    f as i64
+                } else {
+                    (f * 1000.0) as i64
+                }
+            } else {
+                0
+            }
+        }
+        serde_json::Value::String(s) => parse_timestamp_str(s),
+        _ => 0,
+    }
+}
+
+/// Parse a timestamp string (RFC3339 or `YYYY-MM-DD HH:MM:SS`) into UTC epoch ms.
+pub fn parse_timestamp_str(s: &str) -> i64 {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return dt.timestamp_millis();
+    }
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+    ] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            return ndt.and_utc().timestamp_millis();
+        }
+    }
+    if let Ok(num) = trimmed.parse::<i64>() {
+        return if num > 10_000_000_000 {
+            num
+        } else {
+            num * 1000
+        };
+    }
+    0
+}
+
+/// Merge timestamps into active duration milliseconds using `gap_ms` bridge (default 15m).
+pub fn active_duration_ms(timestamps: &mut [i64], gap_ms: i64) -> u64 {
+    let mut valid: Vec<i64> = timestamps.iter().copied().filter(|t| *t > 0).collect();
+    if valid.len() < 2 {
+        return 0;
+    }
+    valid.sort_unstable();
+    let mut total = 0i64;
+    let mut prev = valid[0];
+    for ts in valid.into_iter().skip(1) {
+        let delta = ts - prev;
+        if delta > 0 && delta <= gap_ms {
+            total += delta;
+        }
+        prev = ts;
+    }
+    total.max(0) as u64
+}
+
+/// Normalize a raw model identifier from agent logs, collapsing empty/synthetic markers.
+pub fn normalize_model(raw: Option<&str>) -> String {
+    match raw.map(str::trim) {
+        Some(m) if !m.is_empty() && m != "<synthetic>" => m.to_string(),
+        _ => "unknown".to_string(),
+    }
+}
+
+/// Estimate byte sizes `(output_bytes, image_bytes)` of a JSON tool result payload without storing text.
+pub fn measure_payload_bytes(val: &serde_json::Value) -> (u64, u64) {
+    match val {
+        serde_json::Value::String(s) => {
+            if s.starts_with("data:image/") {
+                (0, s.len() as u64)
+            } else {
+                (s.len() as u64, 0)
+            }
+        }
+        serde_json::Value::Array(items) => {
+            let mut out = 0u64;
+            let mut img = 0u64;
+            for item in items {
+                if let Some(obj) = item.as_object() {
+                    let btype = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    if btype == "image" || btype == "input_image" {
+                        let data_len = obj
+                            .get("source")
+                            .and_then(|s| s.get("data"))
+                            .and_then(|d| d.as_str())
+                            .map(|s| s.len() as u64)
+                            .or_else(|| {
+                                obj.get("image_url")
+                                    .and_then(|u| u.as_str())
+                                    .map(|s| s.len() as u64)
+                            })
+                            .unwrap_or(0);
+                        img += data_len;
+                        continue;
+                    }
+                }
+                let (o, i) = measure_payload_bytes(item);
+                out += o;
+                img += i;
+            }
+            (out, img)
+        }
+        serde_json::Value::Object(map) => {
+            if let Some(btype) = map.get("type").and_then(|v| v.as_str())
+                && (btype == "image" || btype == "input_image")
+            {
+                let data_len = map
+                    .get("source")
+                    .and_then(|s| s.get("data"))
+                    .and_then(|d| d.as_str())
+                    .map(|s| s.len() as u64)
+                    .or_else(|| {
+                        map.get("image_url")
+                            .and_then(|u| u.as_str())
+                            .map(|s| s.len() as u64)
+                    })
+                    .unwrap_or(0);
+                return (0, data_len);
+            }
+            let raw_len = serde_json::to_string(val)
+                .map(|s| s.len() as u64)
+                .unwrap_or(0);
+            (raw_len, 0)
+        }
+        _ => (val.to_string().len() as u64, 0),
+    }
+}
+
+/// Estimate injected context tokens from payload bytes and image bytes.
+pub fn estimate_injected_tokens(output_bytes: u64, image_bytes: u64) -> u64 {
+    let text_toks = output_bytes / 4;
+    // Base64 PNG/JPEG screenshots typically cost ~1,200–1,600 tokens per 500 KB after resize,
+    // capped conservatively per image payload.
+    let img_toks = if image_bytes > 0 {
+        (image_bytes / 750).clamp(256, 4000)
+    } else {
+        0
+    };
+    text_toks.saturating_add(img_toks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_ci_poll_and_log_commands() {
+        assert!(classify_bash("gh run watch 123").is_ci_poll);
+        assert!(classify_bash("gh pr checks 42").is_ci_poll);
+        assert!(classify_bash("gh run view 99").is_ci_poll);
+        assert!(classify_bash("gh run view 99 --log-failed").is_ci_log);
+        assert!(classify_bash("tail -n 200 build.log").is_ci_log);
+        assert!(classify_bash("sleep 30").is_sleep_wait);
+        assert_eq!(
+            classify_bash("cargo test --workspace").category,
+            "build_and_test"
+        );
+        assert_eq!(classify_bash("git status -sb").category, "git_and_pr");
+    }
+
+    #[test]
+    fn merges_active_duration_with_gap_cap() {
+        let mut ts = vec![0, 1000, 60_000, 2_000_000, 2_030_000];
+        assert_eq!(active_duration_ms(&mut ts, 900_000), 89_000);
+    }
+}
