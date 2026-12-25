@@ -319,8 +319,11 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "axum",
+ "burnlog-adapters",
  "burnlog-analytics",
+ "burnlog-attribution",
  "burnlog-core",
+ "burnlog-pricing",
  "mime_guess",
  "rust-embed",
  "serde",
