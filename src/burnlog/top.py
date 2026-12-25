@@ -6,7 +6,7 @@ import sqlite3
 import sys
 
 from .common import HOME, fmt_tok, fmt_usd, open_sqlite_ro
-from .resolve import dedupe_sessions, resolve_session
+from .resolve import dedupe_sessions, resolve_session_with_fallback
 
 
 def find_session_topic(agent, csid, meta):
@@ -59,16 +59,33 @@ def find_session_topic(agent, csid, meta):
     return ""
 
 
-def compute_top(manifest, devices, *, limit=10, since="", until="", device_filter="", agent_filter=""):
+def compute_top(
+    manifest,
+    devices,
+    *,
+    limit=10,
+    since="",
+    until="",
+    device_filter="",
+    agent_filter="",
+    include_undated=False,
+):
     for dev in devices:
-        manifest.add_discovered_remotes(dev["meta"].get("git_remotes"))
-    deduped, _ = dedupe_sessions(devices, agent_filter=agent_filter, since=since, until=until)
-    items = [v for v in deduped.values() if not device_filter or v["device"] == device_filter]
+        manifest.add_discovered_remotes(dev["meta"].get("git_remotes"), host_home=dev["meta"].get("home"))
+    deduped, _ = dedupe_sessions(
+        devices,
+        agent_filter=agent_filter,
+        since=since,
+        until=until,
+        device_filter=device_filter,
+        include_undated=include_undated,
+    )
+    items = list(deduped.values())
     items.sort(key=lambda x: -float(x["row"].get("totalCost") or 0.0))
     out = []
     for item in items[:limit]:
         ag, csid = item["row"]["agent"], item["csid"]
-        tgt, _, _, dbg = resolve_session(manifest, item["meta"], ag, csid)
+        (tgt, _, _, dbg), used_meta = resolve_session_with_fallback(manifest, item, ag, csid)
         out.append({
             "cost": float(item["row"].get("totalCost") or 0.0),
             "tokens": int(item["row"].get("totalTokens") or 0),
@@ -78,7 +95,7 @@ def compute_top(manifest, devices, *, limit=10, since="", until="", device_filte
             "last_activity": item["date"],
             "location": f"{tgt[0]}/{tgt[1]}/{tgt[2]}" if tgt else f"split:{dbg}",
             "models": item["row"].get("modelsUsed") or [],
-            "topic": find_session_topic(ag, csid, item["meta"]),
+            "topic": find_session_topic(ag, csid, used_meta),
         })
     return out
 

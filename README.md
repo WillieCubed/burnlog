@@ -9,7 +9,7 @@ Aggregate local AI coding-agent token usage and API-equivalent USD cost across m
 - Python 3.11 or newer on the reporting machine (zero third-party dependencies).
 - Python 3.9 or newer on any remote SSH machine (`collect_meta.py` and `collect_hours.py` use only the standard library so nothing needs installing remotely).
 - `ccusage` available via `npx -y ccusage@latest` or `bunx ccusage@latest`.
-- `zstd` in `PATH` (or `/opt/homebrew/bin/zstd`) to split compressed Codex `.jsonl.zst` rollouts.
+- `zstd` in `PATH` (or Python 3.14+ stdlib `compression.zstd`) to split compressed Codex `.jsonl.zst` rollouts.
 
 ## Quick start
 
@@ -43,10 +43,10 @@ bin/burnlog report --format json --level repo > report.json
 - **`doctor [--offline] [--format table|json]`**: Check Python, `zstd`, `bunx`/`npx`, config files, SSH reachability, cache ages, and agent auto-delete retention settings (`cleanupPeriodDays`, Gemini CLI `sessionRetention`).
 - **`init [--root ~/Projects] [--dry-run] [--force]`**: Scan org/repo directories and git `origin` remotes to generate starter `projects.toml` and `devices.toml`.
 - **`group [--limit 25] [--dry-run]`**: Interactively triage the highest-cost `unmapped` paths into existing targets, new `org/product/repo` entries, `[umbrella]` roots, or `ignored`, showing a TOML preview before saving.
-- **`report [...]`**: Aggregate deduplicated cost and tokens across all configured devices and reconcile every `(device, agent)` bucket back to `ccusage`.
-- **`top [--limit 10] [--format table|json]`**: Show the most expensive sessions with their opening prompt or title (Claude Code, Codex, and Antigravity).
-- **`hours [--refresh] [--max-age 6h] [--format table|json]`**: Run `collect_hours.py` across every configured local and SSH device and union 1-minute UTC epoch bins to report wall-clock active hours, concurrency, and USD/hour.
-- **`tools [--device NAME] [--min-cost 25] [--max-sessions 400] [--format table|json]`**: Run `analyze_tools.py` on a local device for tool-call spend, duration, output bloat, and CI-polling share.
+- **`report [...]`**: Aggregate deduplicated cost and tokens across all configured devices and reconcile every `(device, agent)` bucket back to `ccusage`. Pass `--include-undated` to include sessions without timestamps when `--since` or `--until` is set.
+- **`top [--limit 10] [--include-undated] [--format table|json]`**: Show the most expensive sessions with their opening prompt or title (Claude Code, Codex, and Antigravity).
+- **`hours [--refresh] [--max-age 6h] [--format table|json]`**: Run `collect_hours.py` across every configured local and SSH device and union 1-minute UTC epoch bins to report wall-clock active hours, concurrency, and USD/hour. Passing `--refresh` refreshes both active hours and spend caches together.
+- **`tools [--device NAME] [--min-cost 25] [--max-sessions 400] [--format table|json]`**: Run `analyze_tools.py` on a local device for tool-call spend, duration, output bloat, and CI-polling share (rejects remote devices).
 
 Coding agents can read [SKILL.md](SKILL.md) for the compact command contract and safety rules.
 
@@ -60,7 +60,7 @@ Every session record runs through the same deterministic order:
 4. **Subagent inheritance:** Child sessions without a specific repo path inherit their parent via Antigravity's `parent_conversation_id`, Codex's `thread_spawn_edges`, and OpenCode's `parent_id`. Nested Claude Code `subagents/*.jsonl` files are grouped under their parent session.
 5. **Single-product multi-root workspaces:** Multi-root Antigravity workspaces that stay inside one product roll into that product with repo `multi-repo`.
 6. **Per-turn umbrella splitting:** For Claude Code and Codex sessions started inside an `[umbrella]` directory, `collect_meta.py` walks the transcript with an active repo cursor updated from tool-call file paths and `cd`/`git -C` commands. Streaming Claude assistant lines sharing a `message.id` are merged so thinking and `tool_use` blocks share turn usage. Turns with no path signal stay visible in `<org>/unattributed` (or `unmapped` for cross-org umbrellas).
-7. **Exact reconciliation:** Split bucket costs are normalized to each session's exact `ccusage` `totalCost`. Every report prints a per-`(device, agent)` reconciliation table and exits non-zero if any delta exceeds `$0.01`.
+7. **Exact reconciliation:** Model-keyed splits allocate each `ccusage` `modelBreakdowns` cost entry strictly across that model's turns (falling back to session `totalCost` for unmatched models or legacy caches). Every report prints a per-`(device, agent)` reconciliation table and exits non-zero if any delta exceeds `$0.01`.
 
 ## Tool-call and CI-waste drill-down
 

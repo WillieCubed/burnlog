@@ -4,11 +4,12 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 
 from .cache import ensure_report_cache, load_device_bundle, load_devices_config
-from .common import HOME, default_cache_dir, find_zstd, fmt_age
+from .common import HOME, default_cache_dir, find_zstd, fmt_age, has_stdlib_zstd
 from .manifest import Manifest
 from .report import aggregate
 
@@ -41,17 +42,20 @@ def check_retention_settings():
 
 
 def run_doctor(manifest_path, devices_path, *, offline=False, fmt="table"):
+    zstd_stdlib = has_stdlib_zstd()
+    zstd_bin = find_zstd()
     report = {
         "python": sys.version.split()[0], "python_ok": sys.version_info >= (3, 11),
-        "zstd": find_zstd(), "bunx": shutil.which("bunx"), "npx": shutil.which("npx"),
+        "zstd": zstd_bin, "zstd_stdlib": zstd_stdlib,
+        "bunx": shutil.which("bunx"), "npx": shutil.which("npx"),
         "manifest_path": manifest_path, "manifest_exists": os.path.exists(manifest_path),
         "devices_path": devices_path, "devices_exists": os.path.exists(devices_path),
         "devices": [], "retention": {}, "warnings": [],
     }
     if not report["python_ok"]:
         report["warnings"].append(f"Python {report['python']} < 3.11; tomllib requires Python 3.11+.")
-    if not report["zstd"]:
-        report["warnings"].append("zstd not found in PATH; compressed Codex .jsonl.zst rollouts cannot be split.")
+    if not report["zstd_stdlib"] and not report["zstd"]:
+        report["warnings"].append("zstd not found in Python stdlib or PATH; compressed Codex .jsonl.zst rollouts cannot be split.")
     if not report["bunx"] and not report["npx"]:
         report["warnings"].append("Neither bunx nor npx found; ccusage cannot run automatically.")
     if not report["manifest_exists"]:
@@ -93,8 +97,9 @@ def run_doctor(manifest_path, devices_path, *, offline=False, fmt="table"):
         json.dump(report, sys.stdout, indent=2)
         print()
         return
+    zstd_label = "stdlib (compression.zstd)" if report["zstd_stdlib"] else (report["zstd"] or "MISSING")
     print(f"Python:   {report['python']} ({'ok' if report['python_ok'] else 'need >=3.11'})")
-    print(f"zstd:     {report['zstd'] or 'MISSING'}")
+    print(f"zstd:     {zstd_label}")
     print(f"ccusage:  bunx={report['bunx'] or 'missing'}  npx={report['npx'] or 'missing'}")
     print(f"Manifest: {report['manifest_path']} ({'ok' if report['manifest_exists'] else 'MISSING'})")
     print(f"Devices:  {report['devices_path']} ({'ok' if report['devices_exists'] else 'MISSING'})")
@@ -174,7 +179,7 @@ def run_init(manifest_path, devices_path, *, root="~/Projects", force=False, dry
     projects_root = os.path.expanduser(root)
     orgs, umbrellas, repos = discover_repos_for_init(projects_root)
     manifest_text = render_toml_manifest(orgs or ["personal"], umbrellas, repos, [u for u, _ in umbrellas])
-    host = subprocess.run(["hostname", "-s"], capture_output=True, text=True).stdout.strip() or "local"
+    host = socket.gethostname().split(".")[0] or "local"
     cc_cmd = '["bunx", "ccusage@latest", "session", "--json", "--by-agent"]' if shutil.which("bunx") else '["npx", "-y", "ccusage@latest", "session", "--json", "--by-agent"]'
     devices_text = f'cache_dir = "{default_cache_dir()}"\n\n[[devices]]\nname = "{host}"\nlocal = true\nccusage_cmd = {cc_cmd}\n'
     if dry_run:

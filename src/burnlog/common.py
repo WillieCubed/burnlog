@@ -7,6 +7,11 @@ import sqlite3
 import subprocess
 import time
 
+try:
+    from compression import zstd as _stdlib_zstd
+except ImportError:
+    _stdlib_zstd = None
+
 HOME = os.path.expanduser("~")
 UUID_RE = re.compile(
     r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
@@ -14,7 +19,7 @@ UUID_RE = re.compile(
 )
 
 # Relative per-token weights used solely to allocate a split session's exact
-# ccusage totalCost across its per-turn buckets.
+# ccusage cost (or per-model modelBreakdowns cost) across its turn buckets.
 COST_WEIGHTS = {
     "input": 1.0,
     "cache_write": 1.25,
@@ -22,6 +27,10 @@ COST_WEIGHTS = {
     "output": 5.0,
     "reasoning": 5.0,
 }
+
+
+def has_stdlib_zstd():
+    return _stdlib_zstd is not None
 
 
 def default_config_dir():
@@ -54,6 +63,33 @@ def expand_home(path, home=None):
     if path == "~":
         return base
     return path
+
+
+def normalize_home_tilde(path, home=None):
+    """Normalize a path or file:// URI to POSIX form using ~/ for home prefixes."""
+    if not path:
+        return ""
+    cleaned = path[7:].replace("%20", " ") if path.startswith("file://") else path
+    cleaned = cleaned.replace("\\", "/")
+    if cleaned not in ("/", "~"):
+        cleaned = cleaned.rstrip("/")
+    if cleaned == "~" or cleaned.startswith("~/"):
+        return cleaned
+    low = cleaned.lower()
+    candidates = []
+    for base in (home, HOME):
+        if not base:
+            continue
+        b = base.replace("\\", "/").rstrip("/")
+        if b and b not in candidates:
+            candidates.append(b)
+    for base in sorted(candidates, key=len, reverse=True):
+        blow = base.lower()
+        if low == blow:
+            return "~"
+        if low.startswith(blow + "/"):
+            return "~/" + cleaned[len(base) + 1:]
+    return cleaned
 
 
 def canonical_session_id(agent, period):
@@ -158,6 +194,11 @@ def find_zstd():
 
 def open_lines(path, zstd_bin=None):
     if path.endswith(".zst"):
+        if _stdlib_zstd is not None:
+            with _stdlib_zstd.open(path, "rt", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    yield line
+            return
         if not zstd_bin:
             return
         proc = subprocess.Popen(

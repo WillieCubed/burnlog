@@ -1,9 +1,11 @@
-"""Canonical org/product/repo manifest loading and path normalization."""
+"""Canonical org/product/repo manifest loading and cross-host path normalization."""
 
+import os
 import re
 import tomllib
+from collections import defaultdict
 
-from .common import expand_home
+from .common import HOME, expand_home, normalize_home_tilde
 
 
 class Manifest:
@@ -15,36 +17,46 @@ class Manifest:
         self.remotes = {}
         self.paths = []
         self.names = {}
+        basename_targets = defaultdict(set)
         for entry in raw.get("repos", []):
             target = (entry["org"], entry["product"], entry["repo"])
+            repo_base = entry["repo"].lower().strip().rstrip("/")
+            if repo_base:
+                basename_targets[repo_base].add(target)
             for remote in entry.get("remotes", []):
                 self.remotes[remote.lower().strip()] = target
             for p in entry.get("paths", []):
-                self.paths.append((expand_home(p).lower().rstrip("/"), target))
+                canon = normalize_home_tilde(p, HOME).lower()
+                if canon not in ("/", "~"):
+                    canon = canon.rstrip("/")
+                self.paths.append((canon, target))
+                pbase = os.path.basename(canon.rstrip("/"))
+                if pbase:
+                    basename_targets[pbase].add(target)
             for name in entry.get("names", []):
-                self.names[name.lower().strip()] = target
+                nlow = name.lower().strip()
+                self.names[nlow] = target
+                basename_targets[nlow].add(target)
         self.paths.sort(key=lambda item: -len(item[0]))
+        self.ambiguous_repo_names = sorted(
+            name for name, targets in basename_targets.items() if len(targets) > 1
+        )
 
-        self.umbrellas = [
-            (
-                expand_home(u["path"]).lower().rstrip("/"),
-                u["org"],
-                u.get("default_product"),
-                u.get("default_repo"),
-            )
-            for u in raw.get("umbrella", {}).get("paths", [])
-        ]
-        self.umbrellas.sort(key=lambda item: -len(item[0]))
+        self.umbrellas = []
+        for u in raw.get("umbrella", {}).get("paths", []):
+            canon = normalize_home_tilde(u["path"], HOME)
+            self.umbrellas.append((canon, canon.lower(), u["org"], u.get("default_product"), u.get("default_repo")))
+        self.umbrellas.sort(key=lambda item: -len(item[1]))
 
         disc = raw.get("discovery") or {}
-        self.org_dirs = [expand_home(p).rstrip("/") for p in disc.get("org_dirs", [])]
+        self.org_dirs = [normalize_home_tilde(p, HOME) for p in disc.get("org_dirs", [])]
         self.worktree_roots = [
-            expand_home(p).rstrip("/")
+            normalize_home_tilde(p, HOME)
             for p in disc.get("worktree_roots", ["~/.codex/worktrees", "~/.gemini/antigravity/worktrees"])
         ]
-        self.extra_path_prefixes = [expand_home(p).rstrip("/") for p in disc.get("extra_path_prefixes", [])]
+        self.extra_path_prefixes = [normalize_home_tilde(p, HOME) for p in disc.get("extra_path_prefixes", [])]
         self.path_rules = [
-            (r["contains"].lower(), (r["org"], r["product"], r["repo"]))
+            (r["contains"].replace("\\", "/").lower(), (r["org"], r["product"], r["repo"]))
             for r in raw.get("path_rules", [])
         ]
         self.discovered_remotes = {}
@@ -52,18 +64,22 @@ class Manifest:
     def meta_collector_config(self):
         return {
             "umbrella_paths": [u[0] for u in self.umbrellas],
-            "org_dirs": self.org_dirs,
-            "worktree_roots": self.worktree_roots,
-            "extra_path_prefixes": self.extra_path_prefixes,
+            "org_dirs": list(self.org_dirs),
+            "worktree_roots": list(self.worktree_roots),
+            "extra_path_prefixes": list(self.extra_path_prefixes),
+            "ambiguous_repo_names": list(self.ambiguous_repo_names),
         }
 
-    def add_discovered_remotes(self, remotes_map):
+    def add_discovered_remotes(self, remotes_map, host_home=None):
         for path, remote in (remotes_map or {}).items():
-            self.discovered_remotes[path.lower().rstrip("/")] = remote.lower().strip()
+            canon = normalize_home_tilde(path, host_home).lower()
+            if canon not in ("/", "~"):
+                canon = canon.rstrip("/")
+            self.discovered_remotes[canon] = remote.lower().strip()
 
     def _strip_worktree_repo_name(self, low_path):
         for wt_root in sorted(self.worktree_roots, key=len, reverse=True):
-            wlow = wt_root.lower()
+            wlow = wt_root.lower().rstrip("/")
             if not low_path.startswith(wlow + "/"):
                 continue
             rest = low_path[len(wlow) + 1:].split("/")
@@ -82,16 +98,18 @@ class Manifest:
                 cleaned = match.group(1)
         return self.remotes.get(cleaned)
 
-    def match_umbrella(self, path):
+    def match_umbrella(self, path, host_home=None):
         if not path:
             return None
-        low = path.lower().rstrip("/")
-        for upath, uorg, dprod, drepo in self.umbrellas:
-            if low == upath:
+        low = normalize_home_tilde(path, host_home).lower()
+        if low not in ("/", "~"):
+            low = low.rstrip("/")
+        for _raw, ulow, uorg, dprod, drepo in self.umbrellas:
+            if low == ulow:
                 return (uorg, dprod, drepo)
         return None
 
-    def decode_claude_project_dir(self, proj_dir):
+    def decode_claude_project_dir(self, proj_dir, host_home=None):
         if not proj_dir:
             return None
         candidates = (
@@ -101,24 +119,38 @@ class Manifest:
             | set(self.extra_path_prefixes)
             | {p for p, _ in self.paths}
         )
-        encoded = sorted(
-            ((re.sub(r"[^A-Za-z0-9]", "-", c).lower(), c) for c in candidates if c),
-            key=lambda item: -len(item[0]),
-        )
+        homes = []
+        for h in (host_home, HOME):
+            if h and h not in homes:
+                homes.append(h)
+
+        pairs = []
+        for cand in candidates:
+            if not cand:
+                continue
+            if cand == "~" or cand.startswith("~/"):
+                for h in homes:
+                    expanded = expand_home(cand, h)
+                    pairs.append((re.sub(r"[^A-Za-z0-9]", "-", expanded).lower(), cand))
+            else:
+                pairs.append((re.sub(r"[^A-Za-z0-9]", "-", cand).lower(), cand))
+        pairs.sort(key=lambda item: -len(item[0]))
         low = proj_dir.lower()
-        for enc, real in encoded:
+        for enc, canon in pairs:
             if low == enc:
-                return real
+                return canon
             if low.startswith(enc + "-"):
-                return real.rstrip("/") + "/" + proj_dir[len(enc) + 1:]
+                return canon.rstrip("/") + "/" + proj_dir[len(enc) + 1:]
         return proj_dir
 
-    def resolve_path(self, path):
+    def resolve_path(self, path, host_home=None):
         """Return (org, product, repo) or None for unmapped or umbrella root paths."""
         if not path:
             return None
-        cleaned = path[7:].replace("%20", " ") if path.startswith("file://") else path
-        low = cleaned.lower().rstrip("/")
+        canon = normalize_home_tilde(path, host_home)
+        low = canon.lower()
+        if low not in ("/", "~"):
+            low = low.rstrip("/")
         if self.match_umbrella(low):
             return None
 

@@ -6,8 +6,10 @@ import re
 import sys
 from collections import defaultdict
 
-from .common import HOME, active_seconds_merged, canonical_session_id, find_zstd, open_lines, parse_ts, token_weight
-from .resolve import resolve_codex_entry, resolve_claude_entry
+from .common import HOME, active_seconds_merged, canonical_session_id, expand_home, find_zstd, open_lines, parse_ts, token_weight
+from .resolve import resolve_claude_entry, resolve_codex_entry
+
+UNKNOWN_MODEL = "__UNKNOWN__"
 
 CI_POLL_RE = re.compile(
     r"(?:\bgh\s+run\s+(?:watch|list)\b|\bgh\s+pr\s+checks\b|\bgh\s+event\s+listen\b|"
@@ -34,6 +36,15 @@ GIT_PR_RE = re.compile(
     re.IGNORECASE,
 )
 FILE_SHELL_RE = re.compile(r"^\s*(?:cat|head|tail|sed|awk|rg|grep|find|ls|wc|stat|file|tree|nl|bat)\b", re.IGNORECASE)
+
+
+def _normalize_model(model):
+    if not model or not isinstance(model, str):
+        return UNKNOWN_MODEL
+    cleaned = model.strip()
+    if not cleaned or cleaned == "<synthetic>":
+        return UNKNOWN_MODEL
+    return cleaned
 
 
 def classify_bash(cmd):
@@ -130,6 +141,7 @@ def scan_claude_session(files):
                     content = msg.get("content")
                     if obj.get("type") == "assistant":
                         mid, usage = msg.get("id"), msg.get("usage")
+                        model = _normalize_model(msg.get("model"))
                         new_tools = []
                         if isinstance(content, list):
                             for blk in content:
@@ -145,9 +157,11 @@ def scan_claude_session(files):
                         if mid and mid in turn_by_mid:
                             rec = turn_by_mid[mid]
                             rec["w"] = max(rec["w"], w)
+                            if rec["model"] == UNKNOWN_MODEL and model != UNKNOWN_MODEL:
+                                rec["model"] = model
                             rec["tools"].extend(new_tools)
                         elif w > 0 or new_tools:
-                            rec = {"w": w, "tools": new_tools}
+                            rec = {"w": w, "tools": new_tools, "model": model}
                             turns.append(rec)
                             if mid:
                                 turn_by_mid[mid] = rec
@@ -169,6 +183,8 @@ def scan_claude_session(files):
 
 def scan_codex_session(fp, zstd_bin):
     turns, pending, turn_tools, prev_total, timestamps = [], {}, [], None, []
+    active_model = UNKNOWN_MODEL
+    seen_compaction_ids = set()
     for line in open_lines(fp, zstd_bin):
         if not line.strip():
             continue
@@ -179,8 +195,11 @@ def scan_codex_session(fp, zstd_bin):
         ts = parse_ts(obj.get("timestamp"))
         if ts is not None:
             timestamps.append(ts)
+        t = obj.get("type")
         p = obj.get("payload") or {}
-        if obj.get("type") == "response_item":
+        if t in ("session_meta", "turn_context") and p.get("model"):
+            active_model = _normalize_model(p.get("model"))
+        elif t == "response_item":
             pt = p.get("type")
             if pt in ("function_call", "custom_tool_call", "local_shell_call"):
                 raw = p.get("arguments") or p.get("input") or (json.dumps(p["action"]) if isinstance(p.get("action"), dict) else "")
@@ -195,8 +214,10 @@ def scan_codex_session(fp, zstd_bin):
                 tool["res_bytes"] += len(out) if isinstance(out, str) else len(json.dumps(out)) if out is not None else 0
                 if ts is not None and t0 is not None and 0 <= ts - t0 <= 1800:
                     tool["dur"] = ts - t0
-        elif obj.get("type") == "event_msg" and p.get("type") == "token_count":
+        elif t == "event_msg" and p.get("type") == "token_count":
             info = p.get("info") or {}
+            if info.get("model"):
+                active_model = _normalize_model(info.get("model"))
             last, tot = info.get("last_token_usage"), info.get("total_token_usage")
             delta = last if last else (
                 {k: max(0, (tot.get(k) or 0) - (prev_total.get(k) or 0)) for k in ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_output_tokens")}
@@ -208,15 +229,74 @@ def scan_codex_session(fp, zstd_bin):
                 cr, cw, raw_inp = delta.get("cached_input_tokens") or 0, delta.get("cache_write_input_tokens") or 0, delta.get("input_tokens") or 0
                 inp = max(0, raw_inp - cr - cw) if raw_inp >= cr else raw_inp
                 w = token_weight({"input": inp, "output": (delta.get("output_tokens") or 0) + (delta.get("reasoning_output_tokens") or 0), "cache_write": cw, "cache_read": cr})
-                turns.append({"w": w, "tools": turn_tools})
+                turns.append({"w": w, "tools": turn_tools, "model": active_model})
+                turn_tools = []
+        elif t == "token_usage_record":
+            rid = p.get("response_id")
+            if rid and rid in seen_compaction_ids:
+                continue
+            if rid:
+                seen_compaction_ids.add(rid)
+            rec_model = _normalize_model(p.get("model")) if p.get("model") else active_model
+            u = p.get("usage") or {}
+            cr, cw, raw_inp = u.get("cached_input_tokens") or 0, u.get("cache_write_input_tokens") or 0, u.get("input_tokens") or 0
+            inp = max(0, raw_inp - cr - cw) if raw_inp >= cr else raw_inp
+            w = token_weight({"input": inp, "output": (u.get("output_tokens") or 0) + (u.get("reasoning_output_tokens") or 0), "cache_write": cw, "cache_read": cr})
+            if w > 0 or turn_tools:
+                turns.append({"w": w, "tools": turn_tools, "model": rec_model})
                 turn_tools = []
     if turn_tools:
-        turns.append({"w": 0.0, "tools": turn_tools})
+        turns.append({"w": 0.0, "tools": turn_tools, "model": active_model})
     return turns, active_seconds_merged(timestamps)
 
 
+def allocate_turn_costs(turns, total_cost, model_breakdowns=None):
+    """Allocate `total_cost` across `turns` per model using `modelBreakdowns`."""
+    n = len(turns)
+    costs = [0.0] * n
+    if n == 0:
+        return costs
+    breakdowns = model_breakdowns or []
+    by_model = defaultdict(list)
+    for idx, turn in enumerate(turns):
+        by_model[turn.get("model") or UNKNOWN_MODEL].append(idx)
+
+    matched_indices = set()
+    allocated = 0.0
+    for bd in breakdowns:
+        mname = bd.get("modelName")
+        if not mname or mname not in by_model:
+            continue
+        idxs = by_model[mname]
+        m_w = sum(turns[i]["w"] for i in idxs)
+        if m_w <= 0:
+            continue
+        m_cost = float(bd.get("cost") or 0.0)
+        for i in idxs:
+            costs[i] += m_cost * (turns[i]["w"] / m_w)
+            matched_indices.add(i)
+        allocated += m_cost
+
+    if matched_indices:
+        rem = total_cost - allocated
+        if abs(rem) > 1e-12:
+            unmatched = [i for i in range(n) if i not in matched_indices and turns[i]["w"] > 0]
+            pool = unmatched if unmatched else [i for i in range(n) if turns[i]["w"] > 0]
+            pool_w = sum(turns[i]["w"] for i in pool)
+            if pool_w > 0:
+                for i in pool:
+                    costs[i] += rem * (turns[i]["w"] / pool_w)
+        return costs
+
+    total_w = sum(t["w"] for t in turns)
+    if total_w > 0:
+        return [total_cost * (t["w"] / total_w) for t in turns]
+    return costs
+
+
 def analyze(manifest, ccusage, meta, *, min_cost=25.0, max_sessions=400):
-    manifest.add_discovered_remotes(meta.get("git_remotes"))
+    host_home = meta.get("home")
+    manifest.add_discovered_remotes(meta.get("git_remotes"), host_home=host_home)
     zstd_bin = find_zstd()
     claude_files = _build_claude_files(os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", os.path.join(HOME, ".claude")), "projects"))
     codex_home = os.environ.get("CODEX_HOME", os.path.join(HOME, ".codex"))
@@ -238,9 +318,10 @@ def analyze(manifest, ccusage, meta, *, min_cost=25.0, max_sessions=400):
             if not files:
                 continue
             turns, active_s = scan_claude_session(files)
-            tgt, _, _, _ = resolve_claude_entry(manifest, meta.get("claude", {}), csid)
+            tgt, _, _, _ = resolve_claude_entry(manifest, meta.get("claude", {}), csid, host_home=host_home)
         else:
-            fp = (meta.get("codex", {}).get(csid) or {}).get("rollout_path")
+            raw_fp = (meta.get("codex", {}).get(csid) or {}).get("rollout_path")
+            fp = expand_home(raw_fp, host_home) if raw_fp else None
             if fp and not os.path.exists(fp):
                 fp = fp + ".zst" if os.path.exists(fp + ".zst") else next(
                     (os.path.join(codex_home, sub, os.path.basename(fp) + ext)
@@ -251,17 +332,17 @@ def analyze(manifest, ccusage, meta, *, min_cost=25.0, max_sessions=400):
             if not fp or not os.path.exists(fp):
                 continue
             turns, active_s = scan_codex_session(fp, zstd_bin)
-            tgt, _, _, _ = resolve_codex_entry(manifest, meta.get("codex", {}), csid)
+            tgt, _, _, _ = resolve_codex_entry(manifest, meta.get("codex", {}), csid, host_home=host_home)
 
         total_w = sum(t["w"] for t in turns)
         if total_w <= 0:
             continue
+        turn_costs = allocate_turn_costs(turns, cost, row.get("modelBreakdowns"))
         scanned_cost += cost
         total_active_secs += active_s
         label = f"{tgt[0]}/{tgt[1]}" if tgt else "umbrella"
         sess_ci, sess_polls, sess_logs = 0.0, 0, 0
-        for turn in turns:
-            t_cost = cost * (turn["w"] / total_w)
+        for turn, t_cost in zip(turns, turn_costs):
             if not turn["tools"]:
                 cat_stats["no_tool_turn"]["cost"] += t_cost
                 cat_stats["no_tool_turn"]["calls"] += 1
