@@ -52,6 +52,15 @@ import {
   IconX,
   IconZap,
 } from "./icons";
+import {
+  RichTooltip,
+  formatAgent,
+  formatCategory,
+  formatSeverity,
+  formatSlugName,
+  shortSessionId,
+  splitScopedLabel,
+} from "./ui";
 
 type Tab = "overview" | "projects" | "sessions" | "bloat" | "roi";
 type DrawerMode = "timeline" | "peak" | "first";
@@ -155,6 +164,7 @@ function SortHeader<K extends string>({
   sortKey,
   sortDir,
   align,
+  tooltip,
   onSort,
 }: {
   label: string;
@@ -162,15 +172,19 @@ function SortHeader<K extends string>({
   sortKey: K;
   sortDir: SortDir;
   align?: "num";
+  tooltip?: { title: string; body: string };
   onSort: (col: K) => void;
 }) {
   const active = sortKey === col;
   return (
     <th class={align} aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
-      <button type="button" class={active ? "sort-btn active" : "sort-btn"} onClick={() => onSort(col)}>
-        <span>{label}</span>
-        {active && (sortDir === "asc" ? <IconArrowUp size={12} /> : <IconArrowDown size={12} />)}
-      </button>
+      <span class="th-inner">
+        <button type="button" class={active ? "sort-btn active" : "sort-btn"} onClick={() => onSort(col)}>
+          <span>{label}</span>
+          {active && (sortDir === "asc" ? <IconArrowUp size={12} /> : <IconArrowDown size={12} />)}
+        </button>
+        {tooltip && <RichTooltip title={tooltip.title} body={tooltip.body} />}
+      </span>
     </th>
   );
 }
@@ -190,7 +204,9 @@ export function App() {
   const detailReqIdRef = useRef(0);
 
   const [summary, setSummary] = useState<SummaryResp | null>(null);
+  const [overviewOrgs, setOverviewOrgs] = useState<ProjectsResp | null>(null);
   const [overviewProducts, setOverviewProducts] = useState<ProjectsResp | null>(null);
+  const [orgLabels, setOrgLabels] = useState<Map<string, string>>(() => new Map());
   const [projects, setProjects] = useState<ProjectsResp | null>(null);
   const [projectTree, setProjectTree] = useState<{
     qs: string;
@@ -218,6 +234,14 @@ export function App() {
     return s ? `?${s}` : "";
   }, [source, since]);
 
+  function recordOrgLabels(orgsResp: ProjectsResp) {
+    setOrgLabels((prev) => {
+      const next = new Map(prev);
+      for (const o of orgsResp.rows) next.set(o.key, formatSlugName(o.label));
+      return next;
+    });
+  }
+
   async function loadTab(active: Tab, force = false) {
     if (active === "projects" && !force && projectTree && projectTree.qs === qs) {
       setProjects(projectTree[level]);
@@ -230,13 +254,16 @@ export function App() {
     try {
       if (active === "overview") {
         const sep = qs ? "&" : "?";
-        const [res, prod] = await Promise.all([
+        const [res, orgs, prod] = await Promise.all([
           getJson<SummaryResp>(`/api/v1/summary${qs}`),
+          getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=org`),
           getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=product`),
         ]);
         if (reqId === reqIdRef.current) {
           setSummary(res);
+          setOverviewOrgs(orgs);
           setOverviewProducts(prod);
+          recordOrgLabels(orgs);
         }
       } else if (active === "projects") {
         const sep = qs ? "&" : "?";
@@ -249,11 +276,20 @@ export function App() {
           const nextTree = { qs, org: orgRes, product: prodRes, repo: repoRes };
           setProjectTree(nextTree);
           setProjects(nextTree[level]);
+          recordOrgLabels(orgRes);
         }
       } else if (active === "sessions") {
         const sep = qs ? "&" : "?";
-        const res = await getJson<SessionRow[]>(`/api/v1/sessions${qs}${sep}limit=80`);
-        if (reqId === reqIdRef.current) setSessions(res);
+        const [res, orgs] = await Promise.all([
+          getJson<SessionRow[]>(`/api/v1/sessions${qs}${sep}limit=80`),
+          orgLabels.size === 0
+            ? getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=org`)
+            : Promise.resolve(null),
+        ]);
+        if (reqId === reqIdRef.current) {
+          setSessions(res);
+          if (orgs) recordOrgLabels(orgs);
+        }
       } else if (active === "bloat") {
         const [t, b, a] = await Promise.all([
           getJson<ToolsResp>(`/api/v1/tools${qs}`),
@@ -266,13 +302,18 @@ export function App() {
           setAudit(a);
         }
       } else if (active === "roi") {
-        const [r, d] = await Promise.all([
+        const sep = qs ? "&" : "?";
+        const [r, d, orgs] = await Promise.all([
           getJson<RoiResp>(`/api/v1/roi${qs}`),
           getJson<DevicesResp>("/api/v1/devices"),
+          orgLabels.size === 0
+            ? getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=org`)
+            : Promise.resolve(null),
         ]);
         if (reqId === reqIdRef.current) {
           setRoi(r);
           setDevices(d);
+          if (orgs) recordOrgLabels(orgs);
         }
       }
     } catch (e) {
@@ -557,6 +598,7 @@ export function App() {
         {tab === "overview" && summary && !loading && (
           <OverviewView
             data={summary}
+            orgs={overviewOrgs}
             products={overviewProducts}
             activeSource={source}
             onToggleSource={(name) => setSource((prev) => (prev === name ? "" : name))}
@@ -614,6 +656,7 @@ export function App() {
         {tab === "sessions" && !loading && (
           <SessionsView
             rows={filteredSessions}
+            orgLabels={orgLabels}
             selectedKey={selectedKey}
             selectedRow={selectedSessionRow}
             detail={detail}
@@ -634,6 +677,7 @@ export function App() {
           <RoiView
             roi={roi}
             devices={devices}
+            orgLabels={orgLabels}
             onOpenRepo={(label) => {
               const parts = label.split("/");
               jumpToSessions(parts[parts.length - 1] ?? label);
@@ -651,6 +695,7 @@ function dataLevelIsDrillable(level: string): boolean {
 
 function OverviewView({
   data,
+  orgs,
   products,
   activeSource,
   onToggleSource,
@@ -658,6 +703,7 @@ function OverviewView({
   onDrillProject,
 }: {
   data: SummaryResp;
+  orgs: ProjectsResp | null;
   products: ProjectsResp | null;
   activeSource: string;
   onToggleSource: (name: string) => void;
@@ -666,6 +712,13 @@ function OverviewView({
 }) {
   const [hoveredDay, setHoveredDay] = useState<DailyRow | null>(null);
   const [pinnedDay, setPinnedDay] = useState<DailyRow | null>(null);
+  const [activeDaysLimit, setActiveDaysLimit] = useState<"14" | "30" | "60" | "all">("30");
+
+  const orgLabels = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const o of orgs?.rows ?? []) map.set(o.key, formatSlugName(o.label));
+    return map;
+  }, [orgs]);
 
   const sunburstOrgs = useMemo<SunburstNode[]>(() => {
     if (!products) return [];
@@ -673,10 +726,15 @@ function OverviewView({
     for (const r of products.rows) {
       const slash = r.key.indexOf("/");
       const orgKey = slash >= 0 ? r.key.slice(0, slash) : r.key;
-      const prodLabel = slash >= 0 ? r.label.slice(r.label.indexOf("/") + 1) : r.label;
+      const prodLabel = slash >= 0 ? formatSlugName(r.label.slice(r.label.indexOf("/") + 1)) : formatSlugName(r.label);
       let node = byOrg.get(orgKey);
       if (!node) {
-        node = { key: orgKey, label: orgKey, value: 0, children: [] };
+        node = {
+          key: orgKey,
+          label: orgLabels.get(orgKey) ?? formatSlugName(orgKey),
+          value: 0,
+          children: [],
+        };
         byOrg.set(orgKey, node);
       }
       node.value += r.cost_usd;
@@ -687,7 +745,7 @@ function OverviewView({
     const list = Array.from(byOrg.values()).sort((a, b) => b.value - a.value);
     for (const n of list) n.children.sort((a, b) => b.value - a.value);
     return list;
-  }, [products]);
+  }, [products, orgLabels]);
 
   const tokenMix = useMemo(() => {
     let cacheRead = 0;
@@ -724,7 +782,11 @@ function OverviewView({
       </div>
     );
   }
-  const days = [...data.daily].slice(0, 30).reverse();
+  const days = useMemo(() => {
+    const sorted = [...data.daily];
+    const sliced = activeDaysLimit === "all" ? sorted : sorted.slice(0, Number(activeDaysLimit));
+    return sliced.reverse();
+  }, [data.daily, activeDaysLimit]);
   const maxDay = Math.max(...days.map((d) => d.cost_usd), 0);
   const yScale = niceAxisScale(maxDay);
   const xTicks = pickXTicks(days);
@@ -738,7 +800,11 @@ function OverviewView({
         <div class="card">
           <div class="kpi-label">
             <IconDollar size={14} />
-            <span>API-equivalent spend</span>
+            <span>Estimated spend</span>
+            <RichTooltip
+              title="API-equivalent spend"
+              body="Token usage priced at bundled provider API rates, including input, output, reasoning, and cache tiers."
+            />
           </div>
           <div class="kpi-value">{fmtUsd(data.total_cost_usd)}</div>
           <div class="kpi-sub">
@@ -748,26 +814,35 @@ function OverviewView({
         <div class="card">
           <div class="kpi-label">
             <IconClock size={14} />
-            <span>Active wall-clock hours</span>
+            <span>Wall-clock time</span>
+            <RichTooltip
+              title="Active wall-clock hours"
+              body="Merged calendar time with at least one active session, bridging idle gaps up to 15 minutes."
+            />
           </div>
           <div class="kpi-value">{fmtNum(data.hours.wall_clock_hours, 1)}h</div>
-          <div class="kpi-sub">{fmtNum(data.hours.session_hours, 1)} session-hours</div>
+          <div class="kpi-sub">{fmtNum(data.hours.session_hours, 1)} session-hrs</div>
         </div>
-        <div
-          class="card"
-          title="Session-hours divided by wall-clock hours (bridging gaps up to 15 min)"
-        >
+        <div class="card">
           <div class="kpi-label">
             <IconZap size={14} />
             <span>Parallel sessions</span>
+            <RichTooltip
+              title="Average concurrency"
+              body="Total session-hours divided by wall-clock hours. Shows how many sessions ran side by side on average."
+            />
           </div>
           <div class="kpi-value">{fmtNum(data.hours.avg_concurrency, 2)}x</div>
-          <div class="kpi-sub">avg active sessions at once</div>
+          <div class="kpi-sub">Avg concurrent</div>
         </div>
         <div class="card">
           <div class="kpi-label">
             <IconGauge size={14} />
-            <span>Spend per wall hour</span>
+            <span>Hourly rate</span>
+            <RichTooltip
+              title="Spend per wall hour"
+              body="Estimated spend divided by active wall-clock hours. Session rate divides by total session-hours instead."
+            />
           </div>
           <div class="kpi-value">{fmtUsd(data.hours.usd_per_wall_hour)}</div>
           <div class="kpi-sub">{fmtUsd(data.hours.usd_per_session_hour)} / session-hr</div>
@@ -777,16 +852,29 @@ function OverviewView({
       <div class="two-col">
         <div class="card daily-card">
           <div class="panel-head">
-            <h2 class="panel-title">Daily spend (last {days.length} active days)</h2>
-            <div class="panel-head-actions">
-              {activeDay ? (
-                <span class="chart-readout">
-                  <span class="mono">{activeDay.key}</span> · <strong>{fmtUsd(activeDay.cost_usd)}</strong>{" "}
-                  · {fmtNum(activeDay.sessions)} sessions · {fmtNum(activeDay.turns)} turns
-                </span>
-              ) : (
-                <span class="chart-readout">Hover or click a bar to inspect</span>
-              )}
+            <h2 class="panel-title">Daily spend</h2>
+            <select
+              class="pane-sort"
+              aria-label="Active days"
+              value={activeDaysLimit}
+              onChange={(e) => {
+                setActiveDaysLimit((e.target as HTMLSelectElement).value as "14" | "30" | "60" | "all");
+                setHoveredDay(null);
+                setPinnedDay(null);
+              }}
+            >
+              <option value="14">14 active days</option>
+              <option value="30">30 active days</option>
+              <option value="60">60 active days</option>
+              <option value="all">All active days</option>
+            </select>
+          </div>
+          {activeDay && (
+            <div class="daily-readout-row">
+              <span class="chart-readout">
+                <span class="mono">{activeDay.key}</span> · <strong>{fmtUsd(activeDay.cost_usd)}</strong>{" "}
+                · {fmtNum(activeDay.sessions)} sessions · {fmtNum(activeDay.turns)} turns
+              </span>
               {pinnedDay && (
                 <button
                   type="button"
@@ -798,7 +886,7 @@ function OverviewView({
                 </button>
               )}
             </div>
-          </div>
+          )}
           <div class="chart-frame">
             <div class="chart-y" aria-hidden="true">
               {yScale.ticks.map((tick) => (
@@ -816,7 +904,7 @@ function OverviewView({
                 ))}
               </div>
               <div
-                class={activeDay ? "chart-bars has-active" : "chart-bars"}
+                class={`chart-bars${days.length > 45 ? " dense" : ""}${activeDay ? " has-active" : ""}`}
                 onMouseLeave={() => setHoveredDay(null)}
               >
                 {days.map((d) => {
@@ -873,7 +961,7 @@ function OverviewView({
                 aria-pressed={activeSource === name}
                 onClick={() => onToggleSource(name)}
               >
-                <strong>{name}</strong>
+                <strong>{formatAgent(name)}</strong>
                 <div class="meter">
                   <div class="meter-fill chart-1" style={`width: ${(s.cost_usd / maxSrc) * 100}%`} />
                 </div>
@@ -887,7 +975,7 @@ function OverviewView({
       {(sunburstOrgs.length > 0 || tokenMix.total > 0) && (
         <div class="two-col-even">
           <div class="card">
-            <h2 class="panel-title">Spend map (org &amp; product rings)</h2>
+            <h2 class="panel-title">Spend map</h2>
             {sunburstOrgs.length > 0 ? (
               <SunburstChart
                 orgs={sunburstOrgs}
@@ -899,9 +987,13 @@ function OverviewView({
             )}
           </div>
           <div class="card">
-            <h2 class="panel-title">Token mix ({fmtTok(tokenMix.total)} total)</h2>
+            <h2 class="panel-title">Token mix</h2>
             {tokenMix.total > 0 ? (
               <>
+                <div class="token-mix-hero">
+                  <span class="token-mix-total">{fmtTok(tokenMix.total)}</span>
+                  <span class="token-mix-unit">tokens</span>
+                </div>
                 <div class="stack-bar">
                   {tokenMix.buckets.map((b) => (
                     <div
@@ -1060,8 +1152,8 @@ function ProjectsView({
         return {
           key: org.key,
           kind: "org" as const,
-          label: org.label,
-          pathLabel: org.label,
+          label: formatSlugName(org.label),
+          pathLabel: formatSlugName(org.label),
           value: org.cost_usd,
           sharePct: org.share_pct,
           sessions: org.sessions,
@@ -1096,6 +1188,18 @@ function ProjectsView({
   const activeHoverKey = hoveredNode?.key ?? hoveredRowKey;
   const hoveredRow = hoveredRowKey ? rows.find((r) => r.key === hoveredRowKey) ?? null : null;
   const scopeParts = scopePrefix ? scopePrefix.slice(0, -1).split("/") : [];
+  const orgLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const o of tree?.org.rows ?? []) map.set(o.key, formatSlugName(o.label));
+    return map;
+  }, [tree]);
+  const rootLabel = "Spend map";
+  const tableTitle =
+    data.level === "org"
+      ? "Organizations"
+      : data.level === "product"
+        ? "Products"
+        : "Repositories";
 
   return (
     <div class="section-stack">
@@ -1107,11 +1211,12 @@ function ProjectsView({
               class={data.level === "org" && !scopePrefix ? "crumb-btn current" : "crumb-btn"}
               onClick={onClearScope}
             >
-              Spend by {scopePrefix ? "org" : data.level}
+              {rootLabel}
             </button>
             {scopeParts.map((part, idx) => {
               const isLast = idx === scopeParts.length - 1;
               const prefix = `${scopeParts.slice(0, idx + 1).join("/")}/`;
+              const displayPart = idx === 0 ? (orgLabelMap.get(part) ?? formatSlugName(part)) : formatSlugName(part);
               return (
                 <>
                   <span class="crumb-sep" aria-hidden="true">›</span>
@@ -1125,7 +1230,7 @@ function ProjectsView({
                         : () => onJumpLevel("product", prefix)
                     }
                   >
-                    {part}
+                    {displayPart}
                   </button>
                 </>
               );
@@ -1135,20 +1240,12 @@ function ProjectsView({
             {hoveredNode ? (
               <span class="chart-readout">
                 <strong>{hoveredNode.pathLabel}</strong> · {fmtUsd(hoveredNode.value)} ({hoveredNode.sharePct.toFixed(1)}%) · {fmtNum(hoveredNode.sessions)} sessions
-                {hoveredNode.drillable
-                  ? hoveredNode.kind === "repo"
-                    ? " · Click to view sessions"
-                    : " · Click to zoom"
-                  : ""}
               </span>
             ) : hoveredRow ? (
               <span class="chart-readout">
-                <strong>{hoveredRow.label}</strong> · {fmtUsd(hoveredRow.cost_usd)} ({hoveredRow.share_pct.toFixed(1)}%) · {fmtNum(hoveredRow.sessions)} sessions
+                <strong>{splitScopedLabel(hoveredRow.label, orgLabelMap).primary}</strong> · {fmtUsd(hoveredRow.cost_usd)} ({hoveredRow.share_pct.toFixed(1)}%) · {fmtNum(hoveredRow.sessions)} sessions
               </span>
-            ) : (
-              <span class="chart-readout">Hover to inspect · click a box to zoom</span>
-            )}
-            <span class="badge ok mono">delta={data.reconciliation_delta_usd.toFixed(4)}</span>
+            ) : null}
           </div>
         </div>
 
@@ -1158,7 +1255,22 @@ function ProjectsView({
           onHover={setHoveredNode}
           onSelect={(node) => onSelectNode(node.kind, node.key)}
         />
+      </div>
 
+      <div class="card">
+        <div class="panel-head">
+          <h2 class="panel-title">{tableTitle}</h2>
+          <div class="panel-head-actions">
+            <span class="badge ok">
+              <IconCheck size={12} />
+              <span>Reconciled</span>
+            </span>
+            <RichTooltip
+              title="Reconciliation check"
+              body={`Org, product, and repository totals match the session total within ${fmtUsd(Math.abs(data.reconciliation_delta_usd))}.`}
+            />
+          </div>
+        </div>
         <div class="table-wrap">
           <table>
             <thead>
@@ -1188,11 +1300,15 @@ function ProjectsView({
                   onSort={handleSort}
                 />
                 <SortHeader
-                  label="Cost"
+                  label="Spend"
                   col="cost_usd"
                   sortKey={sortKey}
                   sortDir={sortDir}
                   align="num"
+                  tooltip={{
+                    title: "Attributed spend",
+                    body: "API-equivalent token spend summed across sessions attributed to this group.",
+                  }}
                   onSort={handleSort}
                 />
               </tr>
@@ -1204,6 +1320,12 @@ function ProjectsView({
                   activeHoverKey !== null &&
                   (activeHoverKey === r.key || activeHoverKey.startsWith(`${r.key}/`));
                 const cls = `${drillable ? "clickable" : ""}${isCross ? " row-cross-hover" : ""}`.trim();
+                const display =
+                  data.level === "org"
+                    ? { primary: formatSlugName(r.label), secondary: null }
+                    : scopePrefix
+                      ? { primary: formatSlugName(slugOf(r.key)), secondary: null }
+                      : splitScopedLabel(r.label, orgLabelMap);
                 return (
                   <tr
                     key={r.key}
@@ -1225,7 +1347,10 @@ function ProjectsView({
                   >
                     <td>
                       <span class="cell-with-icon">
-                        <span>{r.label}</span>
+                        <span class="cell-stack">
+                          <span class="cell-primary">{display.primary}</span>
+                          {display.secondary && <span class="cell-secondary">{display.secondary}</span>}
+                        </span>
                         {drillable && <IconChevronRight size={14} class="row-chev" />}
                       </span>
                     </td>
@@ -1254,8 +1379,7 @@ function ProjectsView({
         <div class="card">
           <h2 class="panel-title">Unmapped folders</h2>
           <p class="muted" style="font-size:14px; margin-top:0;">
-            Copy a starter snippet into <span class="mono">projects.toml</span> to assign these
-            folders.
+            Add these paths to <span class="mono">projects.toml</span> to attribute their spend.
           </p>
           <table>
             <tbody>
@@ -1287,6 +1411,7 @@ type SessionSortKey = "project" | "source" | "duration_active_ms" | "cost_usd";
 
 function SessionsView({
   rows,
+  orgLabels,
   selectedKey,
   selectedRow,
   detail,
@@ -1300,6 +1425,7 @@ function SessionsView({
   onFilterSource,
 }: {
   rows: SessionRow[];
+  orgLabels: Map<string, string>;
   selectedKey: string | null;
   selectedRow: SessionRow | null;
   detail: SessionDetailResp | null;
@@ -1351,11 +1477,12 @@ function SessionsView({
           </button>
         </div>
         {detailLoading && !detail ? (
-          <div class="empty-state">Loading session waterfall…</div>
+          <div class="card empty-state">Loading session waterfall…</div>
         ) : detail ? (
           <SessionDetailPane
             detail={detail}
-            title={selectedRow ? `${selectedRow.org}/${selectedRow.product}` : "Session waterfall"}
+            sessionRow={selectedRow}
+            orgLabels={orgLabels}
             loading={detailLoading}
             expanded={true}
             onExpand={() => {}}
@@ -1373,7 +1500,7 @@ function SessionsView({
   if (paneDismissed) {
     return (
       <div class="card">
-        <h2 class="panel-title">Top sessions (click a row to inspect turns and compactions)</h2>
+        <h2 class="panel-title">Sessions</h2>
         <div class="table-wrap">
           <table>
             <thead>
@@ -1402,7 +1529,7 @@ function SessionsView({
                   onSort={handleSort}
                 />
                 <SortHeader
-                  label="Cost"
+                  label="Spend"
                   col="cost_usd"
                   sortKey={sortKey}
                   sortDir={sortDir}
@@ -1426,10 +1553,10 @@ function SessionsView({
                   }}
                 >
                   <td>
-                    <strong>
-                      {s.org}/{s.product}
-                    </strong>
-                    <div class="mono muted">{s.cwd ?? s.session_key}</div>
+                    <span class="cell-stack">
+                      <span class="cell-primary">{formatSlugName(s.product)}</span>
+                      <span class="cell-secondary">{orgLabels.get(s.org) ?? formatSlugName(s.org)}</span>
+                    </span>
                   </td>
                   <td>
                     <button
@@ -1440,7 +1567,7 @@ function SessionsView({
                         onFilterSource(s.source);
                       }}
                     >
-                      {s.source}
+                      {formatAgent(s.source)}
                     </button>
                   </td>
                   <td class="muted">{s.device_id}</td>
@@ -1470,7 +1597,7 @@ function SessionsView({
               setSortDir(next === "project" || next === "source" ? "asc" : "desc");
             }}
           >
-            <option value="cost_usd">Sort: Cost</option>
+            <option value="cost_usd">Sort: Spend</option>
             <option value="duration_active_ms">Sort: Active</option>
             <option value="source">Sort: Agent</option>
             <option value="project">Sort: Project</option>
@@ -1488,12 +1615,10 @@ function SessionsView({
                 onClick={() => onSelect(s.session_key)}
               >
                 <div class="session-item-top">
-                  <span class="session-item-title">
-                    {s.org}/{s.product}
-                  </span>
+                  <span class="session-item-title">{formatSlugName(s.product)}</span>
                   <span class="session-item-cost">{fmtUsd(s.cost_usd)}</span>
                 </div>
-                <div class="session-item-path">{s.cwd ?? s.session_key}</div>
+                <div class="session-item-path">{orgLabels.get(s.org) ?? formatSlugName(s.org)}</div>
                 <div class="session-item-meta">
                   <span
                     class="badge"
@@ -1502,7 +1627,7 @@ function SessionsView({
                       onFilterSource(s.source);
                     }}
                   >
-                    {s.source}
+                    {formatAgent(s.source)}
                   </span>
                   <span>
                     {s.device_id} · {fmtNum(s.duration_active_ms / 3_600_000, 1)}h
@@ -1516,18 +1641,19 @@ function SessionsView({
 
       <section class="session-detail-pane" aria-label="Session detail">
         {detailLoading && !detail ? (
-          <div class="empty-state">Loading session waterfall…</div>
+          <div class="card empty-state">Loading session waterfall…</div>
         ) : detail ? (
           <SessionDetailPane
             detail={detail}
-            title={selectedRow ? `${selectedRow.org}/${selectedRow.product}` : "Session waterfall"}
+            sessionRow={selectedRow}
+            orgLabels={orgLabels}
             loading={detailLoading}
             expanded={false}
             onExpand={() => onExpand(detail.session_key)}
             onClose={onDismissPane}
           />
         ) : (
-          <div class="empty-state">Select a session from the list to inspect its turns.</div>
+          <div class="card empty-state">Select a session from the list to inspect its turns.</div>
         )}
       </section>
     </div>
@@ -1579,7 +1705,7 @@ function BloatView({
 
   const segments: { id: BloatSegment; label: string; usd: number; pct: number; color: string }[] = [
     { id: "gen", label: "Generation", usd: bloat.direct_gen_usd, pct: gPct, color: "var(--wc-chart-1)" },
-    { id: "base", label: "Baseline ctx", usd: bloat.baseline_ctx_usd, pct: bPct, color: "var(--wc-chart-3)" },
+    { id: "base", label: "Baseline context", usd: bloat.baseline_ctx_usd, pct: bPct, color: "var(--wc-chart-3)" },
     { id: "tool", label: "Tool bloat", usd: bloat.attributed_tool_bloat_usd, pct: tPct, color: "var(--wc-chart-2)" },
   ];
 
@@ -1587,8 +1713,23 @@ function BloatView({
     <div class="section-stack">
       <div class="card">
         <div class="panel-head">
-          <h2 class="panel-title">Causal context cost decomposition</h2>
-          <span class="badge ok mono">delta={bloat.conservation_delta_usd.toFixed(4)}</span>
+          <span class="panel-title-wrap">
+            <h2 class="panel-title">Context cost</h2>
+            <RichTooltip
+              title="Context cost breakdown"
+              body="Separates output token generation from baseline prompt context and repeated tool-output bloat carried across turns."
+            />
+          </span>
+          <div class="panel-head-actions">
+            <span class="badge ok">
+              <IconCheck size={12} />
+              <span>Reconciled</span>
+            </span>
+            <RichTooltip
+              title="Conservation check"
+              body={`Component shares sum to total analyzed spend within ${fmtUsd(Math.abs(bloat.conservation_delta_usd))}.`}
+            />
+          </div>
         </div>
         <div
           class={activeSeg ? "stack-bar has-active" : "stack-bar"}
@@ -1629,15 +1770,14 @@ function BloatView({
           ))}
         </div>
         <div class="muted" style="font-size:13px; margin-top:12px;">
-          Pure CI polling / log reading / sleep waits (direct turn share):{" "}
-          <strong>{fmtUsd(tools.ci_waste_usd)}</strong> ({tools.ci_waste_share_pct.toFixed(1)}% of
-          scanned spend)
+          CI waits &amp; logs: <strong>{fmtUsd(tools.ci_waste_usd)}</strong> (
+          {tools.ci_waste_share_pct.toFixed(1)}% of spend)
         </div>
       </div>
 
       <div class="two-col">
         <div class="card">
-          <h2 class="panel-title">Causal bloat by tool category</h2>
+          <h2 class="panel-title">Bloat by tool</h2>
           <div class="table-wrap">
             <table>
               <thead>
@@ -1659,7 +1799,7 @@ function BloatView({
                     onSort={handleSort}
                   />
                   <SortHeader
-                    label="MB"
+                    label="Payload"
                     col="injected_mb"
                     sortKey={sortKey}
                     sortDir={sortDir}
@@ -1667,11 +1807,15 @@ function BloatView({
                     onSort={handleSort}
                   />
                   <SortHeader
-                    label="Bloat USD"
+                    label="Bloat"
                     col="attributed_bloat_usd"
                     sortKey={sortKey}
                     sortDir={sortDir}
                     align="num"
+                    tooltip={{
+                      title: "Attributed tool bloat",
+                      body: "Spend incurred by resending this tool category's output in subsequent turns until compaction.",
+                    }}
                     onSort={handleSort}
                   />
                 </tr>
@@ -1697,10 +1841,10 @@ function BloatView({
                           }
                         }}
                       >
-                        <td class="mono">
+                        <td>
                           <span class="cell-with-icon">
                             <IconChevronRight size={14} class={open ? "chev open" : "chev"} />
-                            <span>{c.category}</span>
+                            <span class="cell-primary">{formatCategory(c.category)}</span>
                           </span>
                         </td>
                         <td class="pareto-bar-cell">
@@ -1712,7 +1856,7 @@ function BloatView({
                           </div>
                         </td>
                         <td class="num">{fmtNum(c.calls)}</td>
-                        <td class="num">{fmtNum(c.injected_mb, 1)}</td>
+                        <td class="num">{fmtNum(c.injected_mb, 1)} MB</td>
                         <td class="num">{fmtUsd(c.attributed_bloat_usd)}</td>
                       </tr>
                       {open && (
@@ -1768,7 +1912,7 @@ function BloatView({
                 <div class="audit-item" key={f.kind}>
                   <span class={`badge ${cls}`}>
                     {cls === "info" ? <IconInfo size={12} /> : <IconAlertTriangle size={12} />}
-                    <span>{f.severity}</span>
+                    <span>{formatSeverity(f.severity)}</span>
                   </span>{" "}
                   <strong>{f.summary}</strong>
                   <div class="muted" style="font-size:13px; margin-top:4px;">
@@ -1789,10 +1933,12 @@ type RoiSortKey = "repo_label" | "spend_usd" | "commits" | "cost_per_commit" | "
 function RoiView({
   roi,
   devices,
+  orgLabels,
   onOpenRepo,
 }: {
   roi: RoiResp;
   devices: DevicesResp;
+  orgLabels: Map<string, string>;
   onOpenRepo: (repoLabel: string) => void;
 }) {
   const [sortKey, setSortKey] = useState<RoiSortKey>("spend_usd");
@@ -1823,40 +1969,97 @@ function RoiView({
     [rows],
   );
 
+  const { medianCpc, avgCpc } = useMemo(() => {
+    const vals = rows
+      .map((r) => r.cost_per_commit)
+      .filter((v): v is number => v !== null && v > 0)
+      .sort((a, b) => a - b);
+    if (vals.length === 0) return { medianCpc: null, avgCpc: null };
+    const mid = Math.floor(vals.length / 2);
+    const med = vals.length % 2 === 1 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
+    const avg = roi.total_commits > 0 ? roi.total_spend_usd / roi.total_commits : null;
+    return { medianCpc: med, avgCpc: avg };
+  }, [rows, roi.total_commits, roi.total_spend_usd]);
+
   return (
     <div class="section-stack">
-      <div class="card">
-        <h2 class="panel-title">
-          Outcome ROI ({fmtNum(roi.repos_scanned)} local repos · {fmtNum(roi.total_commits)} commits)
-        </h2>
-        {roi.rows.length === 0 ? (
-          <div class="empty-state">No local git repositories matched indexed session paths.</div>
-        ) : (
-          <>
-            <RoiScatterChart
-              rows={rows}
-              hoveredRepo={hoveredRepo}
-              onHover={setHoveredRepo}
-              onSelect={onOpenRepo}
+      <div class="grid-kpi-3">
+        <div class="card">
+          <div class="kpi-label">
+            <IconGitCommit size={14} />
+            <span>Tracked repos</span>
+          </div>
+          <div class="kpi-value">{fmtNum(roi.repos_scanned)}</div>
+          <div class="kpi-sub">{fmtNum(roi.total_commits)} commits</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">
+            <IconDollar size={14} />
+            <span>Attributed spend</span>
+            <RichTooltip
+              title="Attributed spend"
+              body="API-equivalent token spend from sessions matched to local git repositories and their linked worktrees."
             />
+          </div>
+          <div class="kpi-value">{fmtUsd(roi.total_spend_usd)}</div>
+          <div class="kpi-sub">Matched git repos</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">
+            <IconGauge size={14} />
+            <span>Median per commit</span>
+            <RichTooltip
+              title="Median spend per commit"
+              body="Middle value of spend per commit across tracked repos. Less skewed by high-spend outlier repos than the overall average."
+            />
+          </div>
+          <div class="kpi-value">{medianCpc !== null ? fmtUsd(medianCpc) : "—"}</div>
+          <div class="kpi-sub">{avgCpc !== null ? `Avg ${fmtUsd(avgCpc)} / commit` : "No commits"}</div>
+        </div>
+      </div>
+
+      {roi.rows.length === 0 ? (
+        <div class="card empty-state">No local git repositories matched indexed session paths.</div>
+      ) : (
+        <>
+          <RoiScatterChart
+            rows={rows}
+            hoveredRepo={hoveredRepo}
+            onHover={setHoveredRepo}
+            onSelect={onOpenRepo}
+          />
+          <div class="card">
+            <h2 class="panel-title">Repositories</h2>
             <div class="table-wrap">
               <table>
                 <thead>
                   <tr>
                     <SortHeader
-                      label="Repo"
+                      label="Repository"
                       col="repo_label"
                       sortKey={sortKey}
                       sortDir={sortDir}
                       onSort={handleSort}
                     />
-                    <th>Efficiency</th>
+                    <th>
+                      <span class="th-inner">
+                        <span>Efficiency</span>
+                        <RichTooltip
+                          title="Cost per commit (relative)"
+                          body="Bar scaled to the highest-cost repo in view. Clay bars mark $10 or more per commit."
+                        />
+                      </span>
+                    </th>
                     <SortHeader
                       label="Spend"
                       col="spend_usd"
                       sortKey={sortKey}
                       sortDir={sortDir}
                       align="num"
+                      tooltip={{
+                        title: "Attributed repository spend",
+                        body: "API-equivalent token spend from sessions matched to this repo and its linked git worktrees.",
+                      }}
                       onSort={handleSort}
                     />
                     <SortHeader
@@ -1868,19 +2071,27 @@ function RoiView({
                       onSort={handleSort}
                     />
                     <SortHeader
-                      label="$/Commit"
+                      label="Per commit"
                       col="cost_per_commit"
                       sortKey={sortKey}
                       sortDir={sortDir}
                       align="num"
+                      tooltip={{
+                        title: "Spend per git commit",
+                        body: "Attributed repository spend divided by commits in the selected date window.",
+                      }}
                       onSort={handleSort}
                     />
                     <SortHeader
-                      label="$/100 LOC"
+                      label="Per 100 LOC"
                       col="cost_per_100_loc"
                       sortKey={sortKey}
                       sortDir={sortDir}
                       align="num"
+                      tooltip={{
+                        title: "Spend per 100 net lines",
+                        body: "Attributed repository spend per 100 net lines changed across matched commits.",
+                      }}
                       onSort={handleSort}
                     />
                   </tr>
@@ -1890,6 +2101,7 @@ function RoiView({
                     const isCross = hoveredRepo === r.repo_label;
                     const cpcPct = r.cost_per_commit !== null ? (r.cost_per_commit / maxCpc) * 100 : 0;
                     const isOutlier = (r.cost_per_commit ?? 0) >= 10;
+                    const display = splitScopedLabel(r.repo_label, orgLabels);
                     return (
                       <tr
                         key={r.repo_label}
@@ -1905,9 +2117,14 @@ function RoiView({
                           }
                         }}
                       >
-                        <td class="mono">
+                        <td>
                           <span class="cell-with-icon">
-                            <span>{r.repo_label}</span>
+                            <span class="cell-stack">
+                              <span class="cell-primary">{display.primary}</span>
+                              {display.secondary && (
+                                <span class="cell-secondary">{display.secondary}</span>
+                              )}
+                            </span>
                             <IconChevronRight size={14} class="row-chev" />
                           </span>
                         </td>
@@ -1933,12 +2150,12 @@ function RoiView({
                 </tbody>
               </table>
             </div>
-          </>
-        )}
-      </div>
+          </div>
+        </>
+      )}
 
       <div class="card">
-        <h2 class="panel-title">Devices &amp; sync peers</h2>
+        <h2 class="panel-title">Devices</h2>
         <p class="muted device-line" style="font-size:14px;">
           <IconLaptop size={15} />
           <span>Local device:</span>
@@ -1989,14 +2206,16 @@ interface TurnEntry {
 
 function SessionDetailPane({
   detail,
-  title,
+  sessionRow,
+  orgLabels,
   loading,
   expanded,
   onExpand,
   onClose,
 }: {
   detail: SessionDetailResp;
-  title: string;
+  sessionRow: SessionRow | null;
+  orgLabels: Map<string, string>;
   loading: boolean;
   expanded: boolean;
   onExpand: () => void;
@@ -2088,54 +2307,63 @@ function SessionDetailPane({
   );
 
   return (
-    <div style={loading ? "opacity:0.65; transition:opacity 160ms;" : undefined}>
-      <div class="detail-header">
-        <div class="detail-header-main">
-          <h2 class="panel-title">{title}</h2>
-          <div class="mono muted" style="word-break:break-all;">
-            {detail.session_key}
+    <div class="detail-stack" style={loading ? "opacity:0.65; transition:opacity 160ms;" : undefined}>
+      <div class="card">
+        <div class="detail-header">
+          <div class="detail-header-main">
+            <h2 class="panel-title">
+              {sessionRow ? formatSlugName(sessionRow.product) : "Session"}
+            </h2>
+            <div class="session-meta-row">
+              {sessionRow && <span>{orgLabels.get(sessionRow.org) ?? formatSlugName(sessionRow.org)}</span>}
+              {sessionRow && <span class="badge">{formatAgent(sessionRow.source)}</span>}
+              {sessionRow && <span>{sessionRow.device_id}</span>}
+              <span class="badge mono" title={detail.session_key}>
+                {shortSessionId(detail.session_key)}
+              </span>
+            </div>
           </div>
+          {!expanded && (
+            <div class="detail-header-actions">
+              <button
+                class="icon-btn"
+                type="button"
+                aria-label="Expand session"
+                title="Expand to full view"
+                onClick={onExpand}
+              >
+                <IconMaximize size={16} />
+              </button>
+              <button
+                class="icon-btn"
+                type="button"
+                aria-label="Close panel"
+                title="Hide detail panel"
+                onClick={onClose}
+              >
+                <IconX size={16} />
+              </button>
+            </div>
+          )}
         </div>
-        {!expanded && (
-          <div class="detail-header-actions">
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label="Expand session"
-              title="Expand to full view"
-              onClick={onExpand}
-            >
-              <IconMaximize size={16} />
-            </button>
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label="Close panel"
-              title="Hide detail panel"
-              onClick={onClose}
-            >
-              <IconX size={16} />
-            </button>
-          </div>
-        )}
-      </div>
 
-      <div class="detail-stats">
-        <div class="detail-stat">
-          <div class="detail-stat-label">Turns</div>
-          <div class="detail-stat-value">{fmtNum(detail.turns.length)}</div>
-        </div>
-        <div class="detail-stat">
-          <div class="detail-stat-label">Peak context</div>
-          <div class="detail-stat-value">{fmtTok(analysis.peakCtx)}</div>
-        </div>
-        <div class="detail-stat">
-          <div class="detail-stat-label">Compactions</div>
-          <div class="detail-stat-value">{fmtNum(analysis.compactions)}</div>
-        </div>
-        <div class="detail-stat">
-          <div class="detail-stat-label">Tool calls</div>
-          <div class="detail-stat-value">{fmtNum(detail.tool_calls.length)}</div>
+        <div class="detail-metrics-row">
+          <div>
+            <div class="detail-stat-label">Turns</div>
+            <div class="detail-stat-value">{fmtNum(detail.turns.length)}</div>
+          </div>
+          <div>
+            <div class="detail-stat-label">Peak context</div>
+            <div class="detail-stat-value">{fmtTok(analysis.peakCtx)}</div>
+          </div>
+          <div>
+            <div class="detail-stat-label">Compactions</div>
+            <div class="detail-stat-value">{fmtNum(analysis.compactions)}</div>
+          </div>
+          <div>
+            <div class="detail-stat-label">Tool calls</div>
+            <div class="detail-stat-value">{fmtNum(detail.tool_calls.length)}</div>
+          </div>
         </div>
       </div>
 
@@ -2159,42 +2387,54 @@ function SessionDetailPane({
         }}
       />
 
-      <div class="panel-head">
-        <div class="segmented" role="tablist" aria-label="Turn display mode">
-          {(
-            [
-              ["timeline", "Timeline"],
-              ["peak", "Peak turns"],
-              ["first", "First 100"],
-            ] as [DrawerMode, string][]
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={mode === id}
-              class={mode === id ? "active" : ""}
-              onClick={() => setMode(id)}
-            >
-              {label}
-            </button>
-          ))}
+      <div class="card">
+        <div class="panel-head">
+          <div class="panel-head-actions">
+            <h2 class="panel-title">Turns</h2>
+            <div class="segmented" role="tablist" aria-label="Turn display mode">
+              {(
+                [
+                  ["timeline", "Timeline"],
+                  ["peak", "Peak turns"],
+                  ["first", "First 100"],
+                ] as [DrawerMode, string][]
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === id}
+                  class={mode === id ? "active" : ""}
+                  onClick={() => setMode(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <span class="panel-meta">
+            {fmtNum(displayed.length)} of {fmtNum(detail.turns.length)}
+          </span>
         </div>
-        <span class="mono muted" style="font-size:11px;">
-          Showing {fmtNum(displayed.length)} of {fmtNum(detail.turns.length)} turns
-        </span>
-      </div>
 
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th class="num">#</th>
-              <th>Model</th>
-              <th>Context window (0–{fmtTok(visibleMaxCtx)})</th>
-              <th class="num">Cost</th>
-            </tr>
-          </thead>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="num">#</th>
+                <th>Model</th>
+                <th>
+                  <span class="th-inner">
+                    <span>Context</span>
+                    <RichTooltip
+                      title="Context window"
+                      body={`Prompt tokens sent per turn, scaled up to ${fmtTok(visibleMaxCtx)} across the visible turns.`}
+                    />
+                  </span>
+                </th>
+                <th class="num">Spend</th>
+              </tr>
+            </thead>
           <tbody>
             {displayed.map(({ idx, turn, ctx, compacted }) => {
               const calls = toolsByTurn.get(turn.turn_id) ?? [];
@@ -2264,7 +2504,7 @@ function SessionDetailPane({
                             <div class="tool-call-item" key={tc.call_id}>
                               <span class="mono">
                                 <strong>{tc.tool_name}</strong>{" "}
-                                <span class="muted">· {tc.category}</span>
+                                <span class="muted">· {formatCategory(tc.category)}</span>
                               </span>
                               <span class="muted">
                                 {fmtBytes(tc.output_bytes)}
@@ -2283,8 +2523,9 @@ function SessionDetailPane({
                 </>
               );
             })}
-          </tbody>
-        </table>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );
