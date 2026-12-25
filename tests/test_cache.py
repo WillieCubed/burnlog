@@ -133,6 +133,44 @@ class ValidationAndCacheTests(unittest.TestCase):
             meta_path = os.path.join(cache_dir, "d1-meta.json")
             self.assertTrue(is_meta_stale(meta_path, "different-hash"))
 
+    def test_device_filter_scopes_cache_refresh(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache_dir = os.path.join(td, "cache")
+            os.makedirs(cache_dir)
+            manifest_p = os.path.join(td, "projects.toml")
+            devices_p = os.path.join(td, "devices.toml")
+            with open(EXAMPLE_MANIFEST) as src, open(manifest_p, "w") as dst:
+                dst.write(src.read())
+            with open(devices_p, "w") as handle:
+                handle.write(
+                    f'cache_dir = "{cache_dir}"\n\n'
+                    '[[devices]]\nname = "d1"\nlocal = true\n\n'
+                    '[[devices]]\nname = "d2"\nssh_host = "offline.example"\nlocal = false\n'
+                )
+            seen = []
+
+            def fake_cc(device, out_path):
+                seen.append(("cc", device["name"]))
+                _write_validated_json_atomic(out_path, b'{"session":[],"totals":{}}', validate_ccusage_payload)
+
+            def fake_meta(device, out_path, meta_cfg_json):
+                seen.append(("meta", device["name"]))
+                raw = json.dumps({
+                    "schema_version": META_SCHEMA_VERSION,
+                    "config_hash": compute_config_hash(json.loads(meta_cfg_json)),
+                    "claude": {},
+                    "codex": {},
+                }).encode("utf-8")
+                _write_validated_json_atomic(out_path, raw, validate_meta_payload)
+
+            with patch("burnlog.cache._run_ccusage", side_effect=fake_cc), patch(
+                "burnlog.cache._run_meta", side_effect=fake_meta
+            ):
+                ensure_report_cache(devices_p, manifest_p, refresh=True, device_filter="d1")
+                self.assertEqual(sorted(seen), [("cc", "d1"), ("meta", "d1")])
+                with self.assertRaises(SystemExit):
+                    ensure_report_cache(devices_p, manifest_p, refresh=False, device_filter="missing")
+
     def test_config_b64_urlsafe_roundtrip(self):
         payload = {"umbrella_paths": ["~/Projects/a+b/c=d"], "ambiguous_repo_names": ["website"]}
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))

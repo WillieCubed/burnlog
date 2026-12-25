@@ -80,13 +80,13 @@ class CliTests(unittest.TestCase):
             self.assertIn("remote", proc.stderr.lower())
 
     def test_hours_refresh_syncs_report_cache(self):
-        args = argparse.Namespace(devices="d.toml", manifest="p.toml", refresh=True, max_age="", format="json")
+        args = argparse.Namespace(devices="d.toml", manifest="p.toml", refresh=True, max_age="", device="d1", format="json")
         with patch("burnlog.cli.ensure_report_cache", return_value=([], {}, "/tmp", [])) as mock_rep, patch(
             "burnlog.cli.ensure_hours_cache", return_value={}
         ) as mock_hrs, patch("burnlog.cli.compute_hours", return_value={}), patch("burnlog.cli.render_hours"):
             cli._cmd_hours(args)
-        mock_rep.assert_called_once_with("d.toml", "p.toml", refresh=True, max_age_secs=None)
-        mock_hrs.assert_called_once_with([], "/tmp", refresh=True, max_age_secs=None)
+        mock_rep.assert_called_once_with("d.toml", "p.toml", refresh=True, max_age_secs=None, device_filter="d1")
+        mock_hrs.assert_called_once_with([], "/tmp", refresh=True, max_age_secs=None, device_filter="d1")
 
     def test_top_and_hours_json_from_cached_fixtures(self):
         with tempfile.TemporaryDirectory() as td:

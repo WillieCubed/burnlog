@@ -156,8 +156,12 @@ def _run_hours(device, out_path):
     _write_validated_json_atomic(out_path, proc.stdout, validate_hours_payload)
 
 
-def ensure_report_cache(devices_path, manifest_path, refresh=False, max_age_secs=None):
+def ensure_report_cache(devices_path, manifest_path, refresh=False, max_age_secs=None, device_filter=""):
     cache_dir, devices = load_devices_config(devices_path)
+    if device_filter:
+        devices = [d for d in devices if d.get("name") == device_filter]
+        if not devices:
+            raise SystemExit(f"Device '{device_filter}' is not configured in {devices_path}.")
     os.makedirs(cache_dir, exist_ok=True)
     manifest = Manifest(manifest_path)
     meta_cfg = manifest.meta_collector_config()
@@ -193,7 +197,11 @@ def ensure_report_cache(devices_path, manifest_path, refresh=False, max_age_secs
     return sources, ages, cache_dir, devices
 
 
-def ensure_hours_cache(devices, cache_dir, refresh=False, max_age_secs=None):
+def ensure_hours_cache(devices, cache_dir, refresh=False, max_age_secs=None, device_filter=""):
+    if device_filter:
+        devices = [d for d in devices if d.get("name") == device_filter]
+        if not devices:
+            raise SystemExit(f"Device '{device_filter}' is not configured.")
     os.makedirs(cache_dir, exist_ok=True)
     tasks = []
     paths = []

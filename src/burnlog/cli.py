@@ -18,7 +18,9 @@ from .top import compute_top, render_top
 
 def _cmd_report(args):
     max_age = parse_duration_seconds(args.max_age) if args.max_age else None
-    sources, ages, _, _ = ensure_report_cache(args.devices, args.manifest, refresh=args.refresh, max_age_secs=max_age)
+    sources, ages, _, _ = ensure_report_cache(
+        args.devices, args.manifest, refresh=args.refresh, max_age_secs=max_age, device_filter=args.device
+    )
     if args.format == "table":
         age_str = ", ".join(f"{k}: ccusage {v['ccusage']} / meta {v['meta']}" for k, v in ages.items())
         print(f"[cache] {age_str}", file=sys.stderr)
@@ -39,7 +41,9 @@ def _cmd_report(args):
 
 def _cmd_top(args):
     max_age = parse_duration_seconds(args.max_age) if args.max_age else None
-    sources, _, _, _ = ensure_report_cache(args.devices, args.manifest, refresh=args.refresh, max_age_secs=max_age)
+    sources, _, _, _ = ensure_report_cache(
+        args.devices, args.manifest, refresh=args.refresh, max_age_secs=max_age, device_filter=args.device
+    )
     manifest = Manifest(args.manifest)
     devices = [load_device_bundle(cc_p, meta_p, name) for name, cc_p, meta_p in sources]
     rows = compute_top(
@@ -54,9 +58,11 @@ def _cmd_top(args):
 def _cmd_hours(args):
     max_age = parse_duration_seconds(args.max_age) if args.max_age else None
     sources, _, cache_dir, device_cfgs = ensure_report_cache(
-        args.devices, args.manifest, refresh=args.refresh, max_age_secs=max_age
+        args.devices, args.manifest, refresh=args.refresh, max_age_secs=max_age, device_filter=args.device
     )
-    hours_by_dev = ensure_hours_cache(device_cfgs, cache_dir, refresh=args.refresh, max_age_secs=max_age)
+    hours_by_dev = ensure_hours_cache(
+        device_cfgs, cache_dir, refresh=args.refresh, max_age_secs=max_age, device_filter=args.device
+    )
     devices = [load_device_bundle(cc_p, meta_p, name) for name, cc_p, meta_p in sources]
     render_hours(compute_hours(devices, hours_by_dev), fmt=args.format)
 
@@ -139,6 +145,7 @@ def build_parser():
     p = sub.add_parser("hours", help="Compute unioned wall-clock active hours and USD/hr across devices")
     p.add_argument("--refresh", action="store_true")
     p.add_argument("--max-age", default="")
+    p.add_argument("--device", default="")
     p.add_argument("--format", choices=("table", "json"), default="table")
     p.set_defaults(func=_cmd_hours)
 
