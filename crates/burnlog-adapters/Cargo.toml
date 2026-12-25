@@ -1,0 +1,20 @@
+[package]
+name = "burnlog-adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+burnlog-core = { path = "../burnlog-core" }
+burnlog-pricing = { path = "../burnlog-pricing" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+rayon.workspace = true
+zstd.workspace = true
+blake3.workspace = true
+chrono.workspace = true
+regex.workspace = true
+walkdir.workspace = true
+url.workspace = true

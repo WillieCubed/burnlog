@@ -1,0 +1,16 @@
+[package]
+name = "burnlog-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+burnlog-core = { path = "../burnlog-core" }
+burnlog-analytics = { path = "../burnlog-analytics" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum.workspace = true
+tokio.workspace = true
+rust-embed.workspace = true
+mime_guess.workspace = true

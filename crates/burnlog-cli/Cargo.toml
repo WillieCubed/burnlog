@@ -1,0 +1,23 @@
+[package]
+name = "burnlog-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "burnlog"
+path = "src/main.rs"
+
+[dependencies]
+burnlog-core = { path = "../burnlog-core" }
+burnlog-pricing = { path = "../burnlog-pricing" }
+burnlog-adapters = { path = "../burnlog-adapters" }
+burnlog-attribution = { path = "../burnlog-attribution" }
+burnlog-analytics = { path = "../burnlog-analytics" }
+burnlog-sync = { path = "../burnlog-sync" }
+burnlog-ui = { path = "../burnlog-ui" }
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+comfy-table.workspace = true
+tokio.workspace = true

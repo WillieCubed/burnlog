@@ -2,7 +2,11 @@
 # Omit a scope when a change crosses boundaries.
 manifest
 collector
+pricing
+analytics
 report
 tools
 hours
+sync
+ui
 dx

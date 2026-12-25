@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/burnlog-core",
+  "crates/burnlog-pricing",
+  "crates/burnlog-adapters",
+  "crates/burnlog-attribution",
+  "crates/burnlog-analytics",
+  "crates/burnlog-sync",
+  "crates/burnlog-ui",
+  "crates/burnlog-cli",
+]
+
+[workspace.package]
+version = "1.0.0-alpha.1"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/WillieCubed/burnlog"
+
+[workspace.dependencies]
+anyhow = "1.0"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+rusqlite = { version = "0.35", features = ["bundled", "modern_sqlite"] }
+rayon = "1.10"
+zstd = "0.13"
+blake3 = "1.8"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+regex = "1.11"
+walkdir = "2.5"
+dirs = "6.0"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+axum = "0.8"
+tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "net", "signal"] }
+rust-embed = "8.7"
+mime_guess = "2.0"
+tempfile = "3.19"
+comfy-table = "7.1"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+url = "2.5"
