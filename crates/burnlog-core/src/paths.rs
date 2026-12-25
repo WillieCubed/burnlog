@@ -108,19 +108,25 @@ pub fn expand_home(path: &str, host_home: Option<&str>) -> String {
     path.to_string()
 }
 
-/// Platform config directory (`~/.config/burnlog` or `BURNLOG_CONFIG_DIR`).
+/// Platform config directory (`~/.config/burnlog`, legacy `~/.config/token-cost`, or `BURNLOG_CONFIG_DIR`).
 pub fn config_dir() -> PathBuf {
     if let Ok(override_dir) = env::var("BURNLOG_CONFIG_DIR")
         && !override_dir.trim().is_empty()
     {
         return PathBuf::from(override_dir);
     }
-    if let Ok(xdg) = env::var("XDG_CONFIG_HOME")
-        && !xdg.trim().is_empty()
-    {
-        return PathBuf::from(xdg).join("burnlog");
+    let base = env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(local_home()).join(".config"));
+    let primary = base.join("burnlog");
+    let legacy = base.join("token-cost");
+    if !primary.exists() && legacy.exists() {
+        legacy
+    } else {
+        primary
     }
-    PathBuf::from(local_home()).join(".config").join("burnlog")
 }
 
 /// Platform cache directory (`~/.cache/burnlog` or `BURNLOG_CACHE_DIR`).
