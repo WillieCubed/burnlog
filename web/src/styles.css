@@ -261,7 +261,7 @@ body {
   pointer-events: none;
 }
 
-.search-wrap input {
+.filters .search-wrap input {
   padding-left: 34px;
 }
 
@@ -987,7 +987,7 @@ button.badge:hover {
   display: grid;
   gap: 6px;
   overflow-y: auto;
-  padding-right: 2px;
+  padding-right: 6px;
 }
 
 .session-item {
