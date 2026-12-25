@@ -96,3 +96,30 @@ jobs:
           $hash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLower()
           "$hash  $archive" | Out-File -FilePath "$archive.sha256" -Encoding ascii
           gh release upload $env:TAG $archive "$archive.sha256" --clobber
+
+  homebrew:
+    needs: [prepare, build]
+    if: ${{ vars.HOMEBREW_BUMP == 'true' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch formula update to WillieCubed/homebrew-tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          jq -n \
+            --arg tag "$TAG" \
+            --arg match "${TAG#v}" \
+            '{
+              event_type: "update-binary-formula",
+              client_payload: {
+                formula: "burnlog",
+                repo: "WillieCubed/burnlog",
+                tag: $tag,
+                desc: "Single-binary profiler for AI coding agent spend, context bloat, and ROI",
+                license: "MIT",
+                bin: "burnlog",
+                test_args: "--version",
+                test_match: $match
+              }
+            }' | gh api -X POST repos/WillieCubed/homebrew-tap/dispatches --input -

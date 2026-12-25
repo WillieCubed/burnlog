@@ -203,7 +203,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "burnlog-adapters"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "burnlog-analytics"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "burnlog-attribution",
@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "burnlog-attribution"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "burnlog-core",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "burnlog-cli"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "burnlog-adapters",
@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "burnlog-core"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "burnlog-pricing"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "burnlog-core",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "burnlog-sync"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "burnlog-ui"
-version = "1.0.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "axum",
