@@ -76,10 +76,10 @@ export function SunburstChart({
   const safeTotal = Math.max(total, orgs.reduce((acc, o) => acc + o.value, 0), 1e-9);
   const cx = 132;
   const cy = 132;
-  const r0 = 56;
-  const r1 = 88;
-  const r2 = 92;
-  const r3 = 122;
+  const r0 = 62;
+  const r1 = 90;
+  const r2 = 94;
+  const r3 = 124;
 
   const rings = useMemo(() => {
     const startOffset = -Math.PI / 2;
@@ -694,8 +694,10 @@ export interface ScatterRow {
 }
 
 function logTicks(minVal: number, maxVal: number): { minPow: number; maxPow: number; ticks: number[] } {
-  const minPow = Math.floor(Math.log10(Math.max(minVal, 1)));
-  const maxPow = Math.max(minPow + 1, Math.ceil(Math.log10(Math.max(maxVal, 10))));
+  const safeMin = Math.max(minVal, 0.01);
+  const safeMax = Math.max(maxVal, safeMin * 10);
+  const minPow = Math.floor(Math.log10(safeMin));
+  const maxPow = Math.max(minPow + 1, Math.ceil(Math.log10(safeMax)));
   const ticks: number[] = [];
   for (let p = minPow; p <= maxPow; p++) ticks.push(10 ** p);
   return { minPow, maxPow, ticks };
@@ -708,7 +710,72 @@ function fmtCompactCount(n: number): string {
 
 function fmtCompactUsd(n: number): string {
   if (n >= 1000) return `$${n / 1000}K`;
+  if (n < 1) return `$${n.toFixed(n < 0.1 ? 2 : 1)}`;
   return `$${n}`;
+}
+
+interface LabelBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface LabelPlacement {
+  x: number;
+  y: number;
+  anchor: "start" | "end";
+  box: LabelBox;
+}
+
+function boxesOverlap(a: LabelBox, b: LabelBox, pad = 3): boolean {
+  return !(
+    a.x + a.w + pad < b.x ||
+    a.x > b.x + b.w + pad ||
+    a.y + a.h + pad < b.y ||
+    a.y > b.y + b.h + pad
+  );
+}
+
+function chooseLabelPlacement(
+  cx: number,
+  cy: number,
+  text: string,
+  bounds: { left: number; right: number; top: number; bottom: number },
+  placed: LabelBox[],
+  dots: LabelBox[],
+): LabelPlacement | null {
+  const w = text.length * 6.8 + 8;
+  const h = 14;
+  const candidates: { x: number; y: number; anchor: "start" | "end"; bx: number; by: number }[] = [
+    { x: cx + 10, y: cy + 4, anchor: "start", bx: cx + 8, by: cy - 8 },
+    { x: cx - 10, y: cy + 4, anchor: "end", bx: cx - 8 - w, by: cy - 8 },
+    { x: cx + 8, y: cy + 20, anchor: "start", bx: cx + 6, by: cy + 8 },
+    { x: cx - 8, y: cy + 20, anchor: "end", bx: cx - 6 - w, by: cy + 8 },
+    { x: cx + 8, y: cy - 11, anchor: "start", bx: cx + 6, by: cy - 23 },
+    { x: cx - 8, y: cy - 11, anchor: "end", bx: cx - 6 - w, by: cy - 23 },
+  ];
+
+  const inBounds = (box: LabelBox) =>
+    box.x >= bounds.left &&
+    box.x + box.w <= bounds.right &&
+    box.y >= bounds.top &&
+    box.y + box.h <= bounds.bottom;
+
+  // Prefer placements that stay inside the frame and clear both labels and dots.
+  for (const c of candidates) {
+    const box = { x: c.bx, y: c.by, w, h };
+    if (inBounds(box) && !placed.some((b) => boxesOverlap(box, b)) && !dots.some((d) => boxesOverlap(box, d, 2))) {
+      return { x: c.x, y: c.y, anchor: c.anchor, box };
+    }
+  }
+  for (const c of candidates) {
+    const box = { x: c.bx, y: c.by, w, h };
+    if (inBounds(box) && !placed.some((b) => boxesOverlap(box, b))) {
+      return { x: c.x, y: c.y, anchor: c.anchor, box };
+    }
+  }
+  return null;
 }
 
 export function RoiScatterChart({
@@ -722,7 +789,14 @@ export function RoiScatterChart({
   onHover: (repo: string | null) => void;
   onSelect: (repo: string) => void;
 }) {
-  const pts = useMemo(() => rows.filter((r) => r.spend_usd > 0 && r.commits > 0), [rows]);
+  const { pts, omittedCount } = useMemo(() => {
+    const positive = rows.filter((r) => r.spend_usd > 0 && r.commits > 0);
+    const mapped = positive.filter((r) => r.repo_label !== "unmapped" && r.spend_usd >= 1);
+    if (mapped.length > 0) {
+      return { pts: mapped, omittedCount: positive.length - mapped.length };
+    }
+    return { pts: positive, omittedCount: 0 };
+  }, [rows]);
   if (pts.length === 0) return null;
 
   const minC = Math.min(...pts.map((p) => p.commits));
@@ -733,10 +807,10 @@ export function RoiScatterChart({
   const yAxis = logTicks(minS, maxS);
 
   const W = 1000;
-  const H = 260;
+  const H = 268;
   const padL = 56;
-  const padR = 24;
-  const padT = 18;
+  const padR = 46;
+  const padT = 26;
   const padB = 34;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
@@ -746,8 +820,15 @@ export function RoiScatterChart({
   const yOf = (s: number) =>
     padT + plotH - ((Math.log10(s) - yAxis.minPow) / (yAxis.maxPow - yAxis.minPow)) * plotH;
 
-  // Pick up to 5 key points to label without overlap (top spenders + highest/lowest $/commit).
-  const labeled = useMemo(() => {
+  // Pick up to 5 key points to label without overlapping each other or dots.
+  const placements = useMemo(() => {
+    const bounds = { left: padL + 4, right: W - padR - 4, top: padT + 4, bottom: padT + plotH - 4 };
+    const dotBoxes: LabelBox[] = pts.map((p) => ({
+      x: xOf(p.commits) - 8,
+      y: yOf(p.spend_usd) - 8,
+      w: 16,
+      h: 16,
+    }));
     const bySpend = [...pts].sort((a, b) => b.spend_usd - a.spend_usd);
     const byCpc = [...pts]
       .filter((p) => p.cost_per_commit !== null)
@@ -757,20 +838,16 @@ export function RoiScatterChart({
       ...byCpc.slice(0, 2),
       ...(byCpc.length > 0 ? [byCpc[byCpc.length - 1]] : []),
     ];
-    const placed: { x: number; y: number; w: number; h: number }[] = [];
-    const out = new Set<string>();
+    const placed: LabelBox[] = [];
+    const out = new Map<string, LabelPlacement>();
     for (const c of candidates) {
       if (out.has(c.repo_label) || out.size >= 5) continue;
       const short = c.repo_label.split("/").pop() ?? c.repo_label;
-      const x = xOf(c.commits);
-      const y = yOf(c.spend_usd);
-      const box = { x: x - 4, y: y - 22, w: short.length * 7 + 8, h: 16 };
-      const collides = placed.some(
-        (b) => !(box.x + box.w < b.x || box.x > b.x + b.w || box.y + box.h < b.y || box.y > b.y + b.h),
-      );
-      if (!collides) {
-        placed.push(box);
-        out.add(c.repo_label);
+      const ownDots = dotBoxes.filter((_, i) => pts[i].repo_label !== c.repo_label);
+      const choice = chooseLabelPlacement(xOf(c.commits), yOf(c.spend_usd), short, bounds, placed, ownDots);
+      if (choice) {
+        placed.push(choice.box);
+        out.set(c.repo_label, choice);
       }
     }
     return out;
@@ -778,6 +855,7 @@ export function RoiScatterChart({
 
   const activeRow = hoveredRepo ? pts.find((p) => p.repo_label === hoveredRepo) ?? null : null;
   const isoRates = [1, 5, 20];
+  const labelBounds = { left: padL + 4, right: W - padR - 4, top: padT + 4, bottom: padT + plotH - 4 };
 
   return (
     <div class="scatter-wrap" onMouseLeave={() => onHover(null)}>
@@ -794,6 +872,7 @@ export function RoiScatterChart({
         ) : (
           <span class="chart-readout">
             Dashed diagonals mark $1, $5, and $20 per commit · Click a dot to filter sessions
+            {omittedCount > 0 ? ` · ${omittedCount} unmapped or < $1 omitted` : ""}
           </span>
         )}
       </div>
@@ -862,15 +941,17 @@ export function RoiScatterChart({
           const sRight = cRight * rate;
           const sTop = 10 ** yAxis.maxPow;
           const hitTop = sRight > sTop;
-          const lx = hitTop ? xOf(sTop / rate) : W - padR - 4;
-          const ly = hitTop ? padT + 12 : yOf(sRight) - 5;
-          if (lx < padL + 20 || lx > W - padR) return null;
+          // Keep iso-cost labels in the top/right outer gutters so they never collide with points.
+          const lx = hitTop ? xOf(sTop / rate) : W - padR + 6;
+          const ly = hitTop ? padT - 8 : yOf(sRight) + 4;
+          if (hitTop && (lx < padL + 12 || lx > W - padR - 12)) return null;
+          if (!hitTop && (ly < padT + 4 || ly > padT + plotH + 4)) return null;
           return (
             <text
               key={`iso-lbl-${rate}`}
               x={lx}
               y={ly}
-              text-anchor={hitTop ? "middle" : "end"}
+              text-anchor={hitTop ? "middle" : "start"}
               class="scatter-iso-label"
             >
               ${rate}/c
@@ -886,7 +967,11 @@ export function RoiScatterChart({
           const isDim = hoveredRepo !== null && !isActive;
           const r = isActive ? 8.5 : 6.2;
           const short = p.repo_label.split("/").pop() ?? p.repo_label;
-          const nearRight = cx > W - padR - 95;
+          const placement =
+            placements.get(p.repo_label) ??
+            (isActive
+              ? chooseLabelPlacement(cx, cy, short, labelBounds, [], [])
+              : null);
           return (
             <g
               key={p.repo_label}
@@ -912,11 +997,11 @@ export function RoiScatterChart({
                 stroke="var(--wc-card)"
                 stroke-width={isActive ? "2.5" : "1.5"}
               />
-              {(labeled.has(p.repo_label) || isActive) && (
+              {placement && (placements.has(p.repo_label) || isActive) && (
                 <text
-                  x={nearRight ? cx - 10 : cx + 10}
-                  y={cy + 4}
-                  text-anchor={nearRight ? "end" : "start"}
+                  x={placement.x}
+                  y={placement.y}
+                  text-anchor={placement.anchor}
                   class="scatter-label"
                 >
                   {short}
