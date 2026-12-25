@@ -1,5 +1,21 @@
 //! Core types, configuration, path normalization, and SQLite WAL storage.
 
+pub mod config;
+pub mod model;
+pub mod paths;
+pub mod store;
+
+pub use config::{BurnlogConfig, DeviceConfig, DevicesConfig, ProjectsManifest};
+pub use model::{
+    FileCursor, GitOutcome, ParseBatch, SessionRecord, SyncPeer, TokenCounts, ToolCallRecord,
+    TurnRecord, canonical_dedup_key, make_session_key,
+};
+pub use paths::{
+    DiscoveryRoots, cache_dir, config_dir, ensure_parent_dir, expand_home, index_db_path,
+    local_device_id, local_home, normalize_home_tilde,
+};
+pub use store::{IndexStore, SCHEMA_VERSION, now_ms, open_readonly_sqlite};
+
 /// Crate version shared across the workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
