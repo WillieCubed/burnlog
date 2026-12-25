@@ -134,6 +134,13 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
         format: OutputFormat,
     },
+    /// Launch the embedded local web UI bound strictly to 127.0.0.1
+    Ui {
+        #[arg(long, default_value_t = 4319)]
+        port: u16,
+        #[arg(long)]
+        no_open: bool,
+    },
     /// Ultra-fast statusline summary read straight from SQLite
     Statusline {
         #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
@@ -717,6 +724,10 @@ fn main() -> Result<()> {
                     }
                 }
             }
+        }
+        Commands::Ui { port, no_open } => {
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(burnlog_ui::serve(cfg, port, !no_open))?;
         }
         Commands::Export {
             since_cursor,

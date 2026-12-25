@@ -26,6 +26,8 @@ pub fn query_hours(
     filter: &QueryFilter,
     gap_minutes: i64,
 ) -> Result<HoursReport> {
+    let (since_ms, until_ms) = filter.bounds_ms();
+    let has_bounds = since_ms.is_some() || until_ms.is_some();
     let mut stmt = store.conn().prepare(
         "SELECT s.session_key, s.source, s.device_id, t.timestamp_ms, t.cost_usd
          FROM turns t
@@ -57,6 +59,18 @@ pub fn query_hours(
             && src != sf
         {
             continue;
+        }
+        if has_bounds {
+            if let Some(lo) = since_ms
+                && ts_ms < lo
+            {
+                continue;
+            }
+            if let Some(hi) = until_ms
+                && ts_ms > hi
+            {
+                continue;
+            }
         }
         let min_bucket = ts_ms / 60_000;
         all_mins.push(min_bucket);

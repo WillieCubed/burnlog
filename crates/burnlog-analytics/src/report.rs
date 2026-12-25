@@ -81,6 +81,7 @@ pub fn query_report(
 
     let mut buckets: BTreeMap<String, (HashSet<String>, usize, u64, f64)> = BTreeMap::new();
     let mut unmapped_paths: HashMap<String, f64> = HashMap::new();
+    let mut cwd_cache: HashMap<String, Option<burnlog_attribution::Attribution>> = HashMap::new();
     let mut seen_sessions: HashSet<String> = HashSet::new();
     let mut seen_req_keys: HashSet<(String, String)> = HashSet::new();
     let mut total_cost = 0.0f64;
@@ -135,12 +136,13 @@ pub fn query_report(
             continue;
         }
 
-        let attr = if let Some(ref c) = turn_cwd
-            && let Some(hit) = resolver.resolve_path(Some(c))
-        {
-            hit
+        let attr = if let Some(ref c) = turn_cwd {
+            let cached = cwd_cache
+                .entry(c.clone())
+                .or_insert_with(|| resolver.resolve_path(Some(c)));
+            cached.as_ref().unwrap_or(sess_attr)
         } else {
-            sess_attr.clone()
+            sess_attr
         };
         let key = attr.level_key(level);
         let entry = buckets.entry(key).or_default();

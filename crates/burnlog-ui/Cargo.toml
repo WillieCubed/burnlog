@@ -6,6 +6,9 @@ license.workspace = true
 
 [dependencies]
 burnlog-core = { path = "../burnlog-core" }
+burnlog-pricing = { path = "../burnlog-pricing" }
+burnlog-adapters = { path = "../burnlog-adapters" }
+burnlog-attribution = { path = "../burnlog-attribution" }
 burnlog-analytics = { path = "../burnlog-analytics" }
 anyhow.workspace = true
 serde.workspace = true
