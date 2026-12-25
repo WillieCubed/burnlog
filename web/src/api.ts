@@ -15,6 +15,15 @@ export interface HoursReport {
   usd_per_session_hour: number;
 }
 
+export interface TokenCounts {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write_5m: number;
+  cache_write_1h: number;
+  reasoning: number;
+}
+
 export interface DailyRow {
   key: string;
   sessions: number;
@@ -22,6 +31,7 @@ export interface DailyRow {
   total_tokens: number;
   cost_usd: number;
   sources: string[];
+  tokens?: TokenCounts;
 }
 
 export interface SummaryResp {

@@ -18,6 +18,14 @@ import {
   getJson,
 } from "./api";
 import {
+  CHART_COLORS,
+  ContextSawtoothChart,
+  RoiScatterChart,
+  SunburstChart,
+  SunburstNode,
+  TreemapChart,
+} from "./charts";
+import {
   IconAlertTriangle,
   IconArrowDown,
   IconArrowLeft,
@@ -181,6 +189,7 @@ export function App() {
   const detailReqIdRef = useRef(0);
 
   const [summary, setSummary] = useState<SummaryResp | null>(null);
+  const [overviewProducts, setOverviewProducts] = useState<ProjectsResp | null>(null);
   const [projects, setProjects] = useState<ProjectsResp | null>(null);
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -208,8 +217,15 @@ export function App() {
     setError(null);
     try {
       if (active === "overview") {
-        const res = await getJson<SummaryResp>(`/api/v1/summary${qs}`);
-        if (reqId === reqIdRef.current) setSummary(res);
+        const sep = qs ? "&" : "?";
+        const [res, prod] = await Promise.all([
+          getJson<SummaryResp>(`/api/v1/summary${qs}`),
+          getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=product`),
+        ]);
+        if (reqId === reqIdRef.current) {
+          setSummary(res);
+          setOverviewProducts(prod);
+        }
       } else if (active === "projects") {
         const sep = qs ? "&" : "?";
         const res = await getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=${level}`);
@@ -520,9 +536,20 @@ export function App() {
         {tab === "overview" && summary && !loading && (
           <OverviewView
             data={summary}
+            products={overviewProducts}
             activeSource={source}
             onToggleSource={(name) => setSource((prev) => (prev === name ? "" : name))}
             onFilterFromDay={(day) => jumpToSessions("", day)}
+            onDrillProject={(orgKey, productKey) => {
+              if (productKey) {
+                setProjectScope(`${productKey}/`);
+                setLevel("repo");
+              } else {
+                setProjectScope(`${orgKey}/`);
+                setLevel("product");
+              }
+              setTab("projects");
+            }}
           />
         )}
         {tab === "projects" && projects && !loading && (
@@ -539,6 +566,10 @@ export function App() {
                 const parts = rowKey.split("/");
                 jumpToSessions(parts[parts.length - 1] ?? rowKey);
               }
+            }}
+            onJumpLevel={(nextLevel, nextScope) => {
+              setLevel(nextLevel);
+              setProjectScope(nextScope);
             }}
             onClearScope={() => {
               setProjectScope(null);
@@ -586,17 +617,70 @@ function dataLevelIsDrillable(level: string): boolean {
 
 function OverviewView({
   data,
+  products,
   activeSource,
   onToggleSource,
   onFilterFromDay,
+  onDrillProject,
 }: {
   data: SummaryResp;
+  products: ProjectsResp | null;
   activeSource: string;
   onToggleSource: (name: string) => void;
   onFilterFromDay: (day: string) => void;
+  onDrillProject: (orgKey: string, productKey?: string) => void;
 }) {
   const [hoveredDay, setHoveredDay] = useState<DailyRow | null>(null);
   const [pinnedDay, setPinnedDay] = useState<DailyRow | null>(null);
+
+  const sunburstOrgs = useMemo<SunburstNode[]>(() => {
+    if (!products) return [];
+    const byOrg = new Map<string, SunburstNode>();
+    for (const r of products.rows) {
+      const slash = r.key.indexOf("/");
+      const orgKey = slash >= 0 ? r.key.slice(0, slash) : r.key;
+      const prodLabel = slash >= 0 ? r.label.slice(r.label.indexOf("/") + 1) : r.label;
+      let node = byOrg.get(orgKey);
+      if (!node) {
+        node = { key: orgKey, label: orgKey, value: 0, children: [] };
+        byOrg.set(orgKey, node);
+      }
+      node.value += r.cost_usd;
+      if (orgKey !== "unmapped") {
+        node.children.push({ key: r.key, label: prodLabel, value: r.cost_usd });
+      }
+    }
+    const list = Array.from(byOrg.values()).sort((a, b) => b.value - a.value);
+    for (const n of list) n.children.sort((a, b) => b.value - a.value);
+    return list;
+  }, [products]);
+
+  const tokenMix = useMemo(() => {
+    let cacheRead = 0;
+    let cacheWrite = 0;
+    let input = 0;
+    let output = 0;
+    let reasoning = 0;
+    for (const d of data.daily) {
+      if (!d.tokens) continue;
+      cacheRead += d.tokens.cache_read;
+      cacheWrite += d.tokens.cache_write_5m + d.tokens.cache_write_1h;
+      input += d.tokens.input;
+      output += d.tokens.output;
+      reasoning += d.tokens.reasoning;
+    }
+    const total = cacheRead + cacheWrite + input + output + reasoning;
+    return {
+      total,
+      buckets: [
+        { label: "Cache read", value: cacheRead, color: CHART_COLORS[0] },
+        { label: "Cache write", value: cacheWrite, color: CHART_COLORS[2] },
+        { label: "Input", value: input, color: CHART_COLORS[1] },
+        { label: "Output", value: output, color: CHART_COLORS[3] },
+        { label: "Reasoning", value: reasoning, color: CHART_COLORS[4] },
+      ].filter((b) => b.value > 0),
+    };
+  }, [data.daily]);
 
   if (data.total_sessions === 0) {
     return (
@@ -657,7 +741,7 @@ function OverviewView({
       </div>
 
       <div class="two-col">
-        <div class="card">
+        <div class="card daily-card">
           <div class="panel-head">
             <h2 class="panel-title">Daily spend (last {days.length} active days)</h2>
             <div class="panel-head-actions">
@@ -765,6 +849,67 @@ function OverviewView({
           </div>
         </div>
       </div>
+
+      {(sunburstOrgs.length > 0 || tokenMix.total > 0) && (
+        <div class="two-col-even">
+          <div class="card">
+            <h2 class="panel-title">Spend map (org &amp; product rings)</h2>
+            {sunburstOrgs.length > 0 ? (
+              <SunburstChart
+                orgs={sunburstOrgs}
+                total={data.total_cost_usd}
+                onSelect={onDrillProject}
+              />
+            ) : (
+              <div class="empty-state">No attributed project spend yet.</div>
+            )}
+          </div>
+          <div class="card">
+            <h2 class="panel-title">Token mix ({fmtTok(tokenMix.total)} total)</h2>
+            {tokenMix.total > 0 ? (
+              <>
+                <div class="stack-bar">
+                  {tokenMix.buckets.map((b) => (
+                    <div
+                      key={b.label}
+                      style={`width:${Math.max(0.6, (b.value / tokenMix.total) * 100)}%; background:${b.color};`}
+                      title={`${b.label}: ${fmtTok(b.value)} (${((b.value / tokenMix.total) * 100).toFixed(1)}%)`}
+                    />
+                  ))}
+                </div>
+                <div class="stack-axis" aria-hidden="true">
+                  <span>0%</span>
+                  <span>25%</span>
+                  <span>50%</span>
+                  <span>75%</span>
+                  <span>100%</span>
+                </div>
+                <div class="token-mix-rows">
+                  {tokenMix.buckets.map((b) => {
+                    const pct = (b.value / tokenMix.total) * 100;
+                    return (
+                      <div class="token-mix-row" key={b.label}>
+                        <span class="swatch" style={`background:${b.color};`} />
+                        <span class="token-mix-label">{b.label}</span>
+                        <div class="meter">
+                          <div
+                            class="meter-fill"
+                            style={`width:${Math.max(1, pct)}%; background:${b.color};`}
+                          />
+                        </div>
+                        <span class="token-mix-val">{fmtTok(b.value)}</span>
+                        <span class="token-mix-pct">{pct.toFixed(1)}%</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <div class="empty-state">No token breakdown available.</div>
+            )}
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -777,6 +922,7 @@ function ProjectsView({
   copiedPath,
   onCopy,
   onDrill,
+  onJumpLevel,
   onClearScope,
 }: {
   data: ProjectsResp;
@@ -784,10 +930,12 @@ function ProjectsView({
   copiedPath: string | null;
   onCopy: (p: string) => void;
   onDrill: (rowKey: string) => void;
+  onJumpLevel: (nextLevel: "org" | "product" | "repo", nextScope: string | null) => void;
   onClearScope: () => void;
 }) {
   const [sortKey, setSortKey] = useState<ProjectSortKey>("cost_usd");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
 
   const handleSort = (col: ProjectSortKey) => {
     const [k, d] = toggleSort(sortKey, sortDir, col, col === "label" ? "asc" : "desc");
@@ -806,26 +954,74 @@ function ProjectsView({
     });
   }, [data.rows, scopePrefix, sortKey, sortDir]);
 
+  const treemapItems = useMemo(
+    () =>
+      rows.map((r) => ({
+        key: r.key,
+        label: r.label,
+        value: r.cost_usd,
+        sharePct: r.share_pct,
+        sessions: r.sessions,
+        tokens: r.tokens,
+        drillable: !r.key.startsWith("unmapped"),
+      })),
+    [rows],
+  );
+
+  const hoveredRow = hoveredKey ? rows.find((r) => r.key === hoveredKey) ?? null : null;
+  const scopeParts = scopePrefix ? scopePrefix.slice(0, -1).split("/") : [];
+
   return (
     <div class="section-stack">
       <div class="card">
         <div class="panel-head">
-          <div class="panel-head-actions">
-            <h2 class="panel-title">Spend by {data.level}</h2>
-            {scopePrefix && (
-              <button
-                type="button"
-                class="chip"
-                aria-label={`Clear scope ${scopePrefix.slice(0, -1)}`}
-                onClick={onClearScope}
-              >
-                <span>{scopePrefix.slice(0, -1)}</span>
-                <IconX size={13} />
-              </button>
-            )}
+          <div class="breadcrumbs" aria-label="Project hierarchy">
+            <button
+              type="button"
+              class={data.level === "org" && !scopePrefix ? "crumb-btn current" : "crumb-btn"}
+              onClick={onClearScope}
+            >
+              Spend by {scopePrefix ? "org" : data.level}
+            </button>
+            {scopeParts.map((part, idx) => {
+              const isLast = idx === scopeParts.length - 1;
+              const prefix = `${scopeParts.slice(0, idx + 1).join("/")}/`;
+              return (
+                <>
+                  <span class="crumb-sep" aria-hidden="true">›</span>
+                  <button
+                    key={prefix}
+                    type="button"
+                    class={isLast ? "crumb-btn current" : "crumb-btn"}
+                    onClick={
+                      isLast
+                        ? undefined
+                        : () => onJumpLevel("product", prefix)
+                    }
+                  >
+                    {part}
+                  </button>
+                </>
+              );
+            })}
           </div>
-          <span class="badge ok mono">delta={data.reconciliation_delta_usd.toFixed(4)}</span>
+          <div class="panel-head-actions">
+            {hoveredRow && (
+              <span class="chart-readout">
+                <strong>{hoveredRow.label}</strong> · {fmtUsd(hoveredRow.cost_usd)} ({hoveredRow.share_pct.toFixed(1)}%) · {fmtNum(hoveredRow.sessions)} sessions
+              </span>
+            )}
+            <span class="badge ok mono">delta={data.reconciliation_delta_usd.toFixed(4)}</span>
+          </div>
         </div>
+
+        <TreemapChart
+          items={treemapItems}
+          hoveredKey={hoveredKey}
+          onHover={setHoveredKey}
+          onSelect={onDrill}
+        />
+
         <div class="table-wrap">
           <table>
             <thead>
@@ -867,11 +1063,15 @@ function ProjectsView({
             <tbody>
               {rows.map((r) => {
                 const drillable = !r.key.startsWith("unmapped");
+                const isCross = hoveredKey === r.key;
+                const cls = `${drillable ? "clickable" : ""}${isCross ? " row-cross-hover" : ""}`.trim();
                 return (
                   <tr
                     key={r.key}
-                    class={drillable ? "clickable" : undefined}
+                    class={cls || undefined}
                     tabIndex={drillable ? 0 : undefined}
+                    onMouseEnter={() => setHoveredKey(r.key)}
+                    onMouseLeave={() => setHoveredKey(null)}
                     onClick={drillable ? () => onDrill(r.key) : undefined}
                     onKeyDown={
                       drillable
@@ -890,7 +1090,7 @@ function ProjectsView({
                         {drillable && <IconChevronRight size={14} class="row-chev" />}
                       </span>
                     </td>
-                    <td style="min-width:140px;">
+                    <td class="inline-bar-cell">
                       <div class="meter">
                         <div
                           class="meter-fill chart-1"
@@ -1310,6 +1510,7 @@ function BloatView({
                     sortDir={sortDir}
                     onSort={handleSort}
                   />
+                  <th>Share</th>
                   <SortHeader
                     label="Calls"
                     col="calls"
@@ -1340,6 +1541,8 @@ function BloatView({
                 {categories.map((c) => {
                   const open = expandedCat === c.category;
                   const meta = toolByCat.get(c.category);
+                  const maxBloat = Math.max(...categories.map((x) => x.attributed_bloat_usd), 1);
+                  const barPct = (c.attributed_bloat_usd / maxBloat) * 100;
                   return (
                     <>
                       <tr
@@ -1361,13 +1564,21 @@ function BloatView({
                             <span>{c.category}</span>
                           </span>
                         </td>
+                        <td class="pareto-bar-cell">
+                          <div class="meter">
+                            <div
+                              class="meter-fill chart-2"
+                              style={`width: ${c.attributed_bloat_usd > 0 ? Math.max(1.5, barPct) : 0}%`}
+                            />
+                          </div>
+                        </td>
                         <td class="num">{fmtNum(c.calls)}</td>
                         <td class="num">{fmtNum(c.injected_mb, 1)}</td>
                         <td class="num">{fmtUsd(c.attributed_bloat_usd)}</td>
                       </tr>
                       {open && (
                         <tr key={`${c.category}-detail`} class="detail-row">
-                          <td colSpan={4}>
+                          <td colSpan={5}>
                             <div class="detail-strip">
                               <div class="detail-kv">
                                 <span>Avg bloat / call</span>
@@ -1447,6 +1658,7 @@ function RoiView({
 }) {
   const [sortKey, setSortKey] = useState<RoiSortKey>("spend_usd");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [hoveredRepo, setHoveredRepo] = useState<string | null>(null);
 
   const handleSort = (col: RoiSortKey) => {
     const [k, d] = toggleSort(sortKey, sortDir, col, col === "repo_label" ? "asc" : "desc");
@@ -1467,6 +1679,11 @@ function RoiView({
     });
   }, [roi.rows, sortKey, sortDir]);
 
+  const maxCpc = useMemo(
+    () => Math.max(...rows.map((r) => r.cost_per_commit ?? 0), 1),
+    [rows],
+  );
+
   return (
     <div class="section-stack">
       <div class="card">
@@ -1476,82 +1693,108 @@ function RoiView({
         {roi.rows.length === 0 ? (
           <div class="empty-state">No local git repositories matched indexed session paths.</div>
         ) : (
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <SortHeader
-                    label="Repo"
-                    col="repo_label"
-                    sortKey={sortKey}
-                    sortDir={sortDir}
-                    onSort={handleSort}
-                  />
-                  <SortHeader
-                    label="Spend"
-                    col="spend_usd"
-                    sortKey={sortKey}
-                    sortDir={sortDir}
-                    align="num"
-                    onSort={handleSort}
-                  />
-                  <SortHeader
-                    label="Commits"
-                    col="commits"
-                    sortKey={sortKey}
-                    sortDir={sortDir}
-                    align="num"
-                    onSort={handleSort}
-                  />
-                  <SortHeader
-                    label="$/Commit"
-                    col="cost_per_commit"
-                    sortKey={sortKey}
-                    sortDir={sortDir}
-                    align="num"
-                    onSort={handleSort}
-                  />
-                  <SortHeader
-                    label="$/100 LOC"
-                    col="cost_per_100_loc"
-                    sortKey={sortKey}
-                    sortDir={sortDir}
-                    align="num"
-                    onSort={handleSort}
-                  />
-                </tr>
-              </thead>
-              <tbody>
-                {rows.slice(0, 30).map((r) => (
-                  <tr
-                    key={r.repo_label}
-                    class="clickable"
-                    tabIndex={0}
-                    onClick={() => onOpenRepo(r.repo_label)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onOpenRepo(r.repo_label);
-                      }
-                    }}
-                  >
-                    <td class="mono">
-                      <span class="cell-with-icon">
-                        <span>{r.repo_label}</span>
-                        <IconChevronRight size={14} class="row-chev" />
-                      </span>
-                    </td>
-                    <td class="num">{fmtUsd(r.spend_usd)}</td>
-                    <td class="num">{fmtNum(r.commits)}</td>
-                    <td class="num">{r.cost_per_commit !== null ? fmtUsd(r.cost_per_commit) : "—"}</td>
-                    <td class="num">
-                      {r.cost_per_100_loc !== null ? fmtUsd(r.cost_per_100_loc) : "—"}
-                    </td>
+          <>
+            <RoiScatterChart
+              rows={rows}
+              hoveredRepo={hoveredRepo}
+              onHover={setHoveredRepo}
+              onSelect={onOpenRepo}
+            />
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <SortHeader
+                      label="Repo"
+                      col="repo_label"
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      onSort={handleSort}
+                    />
+                    <th>Efficiency</th>
+                    <SortHeader
+                      label="Spend"
+                      col="spend_usd"
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      align="num"
+                      onSort={handleSort}
+                    />
+                    <SortHeader
+                      label="Commits"
+                      col="commits"
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      align="num"
+                      onSort={handleSort}
+                    />
+                    <SortHeader
+                      label="$/Commit"
+                      col="cost_per_commit"
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      align="num"
+                      onSort={handleSort}
+                    />
+                    <SortHeader
+                      label="$/100 LOC"
+                      col="cost_per_100_loc"
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      align="num"
+                      onSort={handleSort}
+                    />
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {rows.slice(0, 30).map((r) => {
+                    const isCross = hoveredRepo === r.repo_label;
+                    const cpcPct = r.cost_per_commit !== null ? (r.cost_per_commit / maxCpc) * 100 : 0;
+                    const isOutlier = (r.cost_per_commit ?? 0) >= 10;
+                    return (
+                      <tr
+                        key={r.repo_label}
+                        class={isCross ? "clickable row-cross-hover" : "clickable"}
+                        tabIndex={0}
+                        onMouseEnter={() => setHoveredRepo(r.repo_label)}
+                        onMouseLeave={() => setHoveredRepo(null)}
+                        onClick={() => onOpenRepo(r.repo_label)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onOpenRepo(r.repo_label);
+                          }
+                        }}
+                      >
+                        <td class="mono">
+                          <span class="cell-with-icon">
+                            <span>{r.repo_label}</span>
+                            <IconChevronRight size={14} class="row-chev" />
+                          </span>
+                        </td>
+                        <td class="inline-bar-cell">
+                          <div class="meter">
+                            <div
+                              class={isOutlier ? "meter-fill chart-2" : "meter-fill chart-1"}
+                              style={`width: ${cpcPct > 0 ? Math.max(2, cpcPct) : 0}%`}
+                            />
+                          </div>
+                        </td>
+                        <td class="num">{fmtUsd(r.spend_usd)}</td>
+                        <td class="num">{fmtNum(r.commits)}</td>
+                        <td class="num">
+                          {r.cost_per_commit !== null ? fmtUsd(r.cost_per_commit) : "—"}
+                        </td>
+                        <td class="num">
+                          {r.cost_per_100_loc !== null ? fmtUsd(r.cost_per_100_loc) : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
@@ -1622,9 +1865,11 @@ function SessionDetailPane({
 }) {
   const [mode, setMode] = useState<DrawerMode>("timeline");
   const [expandedTurnId, setExpandedTurnId] = useState<string | null>(null);
+  const [selectedTurnIdx, setSelectedTurnIdx] = useState<number | null>(null);
 
   useEffect(() => {
     setExpandedTurnId(null);
+    setSelectedTurnIdx(null);
   }, [detail.session_key]);
 
   const toolsByTurn = useMemo(() => {
@@ -1689,11 +1934,14 @@ function SessionDetailPane({
         chosen.add(compactionIndices[pick]);
       }
     }
+    if (selectedTurnIdx !== null && !chosen.has(selectedTurnIdx) && selectedTurnIdx < entries.length) {
+      chosen.add(selectedTurnIdx);
+    }
     return Array.from(chosen)
       .sort((a, b) => a - b)
-      .slice(0, 120)
+      .slice(0, 121)
       .map((idx) => entries[idx]);
-  }, [analysis, mode]);
+  }, [analysis, mode, selectedTurnIdx]);
 
   const visibleMaxCtx = useMemo(
     () => Math.max(...displayed.map((d) => d.ctx), 1),
@@ -1752,6 +2000,26 @@ function SessionDetailPane({
         </div>
       </div>
 
+      <ContextSawtoothChart
+        entries={analysis.entries.map((e) => ({
+          idx: e.idx,
+          turnId: e.turn.turn_id,
+          model: e.turn.model,
+          ctx: e.ctx,
+          costUsd: e.turn.cost_usd,
+          compacted: e.compacted,
+        }))}
+        height={expanded ? 185 : 150}
+        onSelectTurn={(idx) => {
+          setMode("timeline");
+          setSelectedTurnIdx(idx);
+          const turn = analysis.entries[idx]?.turn;
+          if (turn && (toolsByTurn.get(turn.turn_id)?.length ?? 0) > 0) {
+            setExpandedTurnId(turn.turn_id);
+          }
+        }}
+      />
+
       <div class="panel-head">
         <div class="segmented" role="tablist" aria-label="Turn display mode">
           {(
@@ -1793,7 +2061,7 @@ function SessionDetailPane({
               const calls = toolsByTurn.get(turn.turn_id) ?? [];
               const expandable = calls.length > 0;
               const open = expandable && expandedTurnId === turn.turn_id;
-              const rowClass = `${compacted ? "row-compact" : ""}${expandable ? " clickable" : ""}${open ? " row-expanded" : ""}`.trim();
+              const rowClass = `${compacted ? "row-compact" : ""}${expandable ? " clickable" : ""}${open ? " row-expanded" : ""}${selectedTurnIdx === idx ? " row-selected-turn" : ""}`.trim();
               return (
                 <>
                   <tr
