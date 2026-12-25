@@ -1215,7 +1215,7 @@ button.badge:hover {
   justify-content: center;
   pointer-events: none;
   text-align: center;
-  padding: 0 56px;
+  padding: 0 64px;
 }
 
 .sunburst-center-label {
@@ -1230,10 +1230,10 @@ button.badge:hover {
 }
 
 .sunburst-center-val {
-  font-size: 19px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.02em;
-  line-height: 24px;
+  line-height: 20px;
   font-variant-numeric: tabular-nums;
 }
 
