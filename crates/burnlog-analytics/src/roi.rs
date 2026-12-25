@@ -1,6 +1,6 @@
 //! Outcome-normalized spend joined with local `git log` commits and optional `gh` merged PRs.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -42,17 +42,34 @@ pub fn query_roi(
     with_prs: bool,
 ) -> Result<RoiReport> {
     let sessions = store.list_sessions(filter.device.as_deref())?;
+    let (since_ms, until_ms) = filter.bounds_ms();
+    let has_bounds = since_ms.is_some() || until_ms.is_some();
     let home = local_home();
     let by_key: HashMap<String, &SessionRecord> = sessions
         .iter()
         .map(|s| (s.session_key.clone(), s))
         .collect();
 
-    // Group sessions by resolved repo path on disk.
-    let mut repo_sessions: BTreeMap<String, (String, Vec<&SessionRecord>)> = BTreeMap::new();
+    // Group sessions by resolved repo label while deduplicating worktrees via canonical git common-dir.
+    let mut common_dir_cache: HashMap<String, Option<String>> = HashMap::new();
+    let mut repo_groups: BTreeMap<String, (Vec<&SessionRecord>, BTreeMap<String, String>)> =
+        BTreeMap::new();
     for s in &sessions {
         if let Some(sf) = filter.source.as_deref()
             && s.source != sf
+        {
+            continue;
+        }
+        if has_bounds && s.started_at_ms <= 0 && !filter.include_undated {
+            continue;
+        }
+        if let Some(since) = since_ms
+            && s.ended_at_ms < since
+        {
+            continue;
+        }
+        if let Some(until) = until_ms
+            && s.started_at_ms > until
         {
             continue;
         }
@@ -64,13 +81,21 @@ pub fn query_roi(
         if !repo_path.join(".git").exists() {
             continue;
         }
+        let common_dir = common_dir_cache
+            .entry(expanded.clone())
+            .or_insert_with(|| canonical_git_common_dir(repo_path))
+            .clone()
+            .unwrap_or_else(|| expanded.clone());
         let attr = resolver.resolve_session(s, &by_key);
         let label = format!("{}/{}", attr.org, attr.repo);
-        repo_sessions
-            .entry(expanded)
-            .or_insert_with(|| (label, Vec::new()))
+        let entry = repo_groups
+            .entry(label)
+            .or_insert_with(|| (Vec::new(), BTreeMap::new()));
+        entry.0.push(s);
+        entry
             .1
-            .push(s);
+            .entry(common_dir)
+            .or_insert_with(|| expanded.clone());
     }
 
     let mut rows = Vec::new();
@@ -78,7 +103,7 @@ pub fn query_roi(
     let mut total_commits = 0usize;
     let mut total_prs = 0usize;
 
-    for (repo_root, (label, s_list)) in &repo_sessions {
+    for (label, (s_list, common_dirs)) in &repo_groups {
         let min_ts = s_list
             .iter()
             .map(|s| s.started_at_ms)
@@ -86,21 +111,33 @@ pub fn query_roi(
             .min()
             .unwrap_or(0);
         let max_ts = s_list.iter().map(|s| s.ended_at_ms).max().unwrap_or(0);
-        let mut outcomes = scan_git_log(repo_root, min_ts, max_ts);
-        if with_prs {
-            enrich_with_merged_prs(repo_root, &mut outcomes);
+        let mut seen_commits = HashSet::new();
+        let mut merged_outcomes = Vec::new();
+        for repo_root in common_dirs.values() {
+            let mut outcomes = scan_git_log(repo_root, min_ts, max_ts);
+            if with_prs {
+                enrich_with_merged_prs(repo_root, &mut outcomes);
+            }
+            for outcome in outcomes {
+                if seen_commits.insert(outcome.commit_sha.clone()) {
+                    merged_outcomes.push(outcome);
+                }
+            }
         }
-        if !outcomes.is_empty() {
-            let _ = store.upsert_git_outcomes(&outcomes);
+        if !merged_outcomes.is_empty() {
+            let _ = store.upsert_git_outcomes(&merged_outcomes);
         }
 
         let spend: f64 = s_list.iter().map(|s| s.total_cost_usd).sum();
-        let commits = outcomes.len();
-        let net_loc: u64 = outcomes
+        let commits = merged_outcomes.len();
+        let net_loc: u64 = merged_outcomes
             .iter()
             .map(|o| o.insertions.saturating_add(o.deletions))
             .sum();
-        let merged_prs = outcomes.iter().filter(|o| o.pr_number.is_some()).count();
+        let merged_prs = merged_outcomes
+            .iter()
+            .filter(|o| o.pr_number.is_some())
+            .count();
 
         total_spend += spend;
         total_commits += commits;
@@ -138,12 +175,55 @@ pub fn query_roi(
     });
 
     Ok(RoiReport {
-        repos_scanned: repo_sessions.len(),
+        repos_scanned: rows.len(),
         total_spend_usd: total_spend,
         total_commits,
         total_merged_prs: total_prs,
         rows,
     })
+}
+
+fn canonical_git_common_dir(repo_path: &Path) -> Option<String> {
+    let abs_out = Command::new("git")
+        .args([
+            "-C",
+            &repo_path.to_string_lossy(),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ])
+        .output()
+        .ok();
+    let raw = if let Some(out) = abs_out
+        && out.status.success()
+    {
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    } else {
+        let rel_out = Command::new("git")
+            .args([
+                "-C",
+                &repo_path.to_string_lossy(),
+                "rev-parse",
+                "--git-common-dir",
+            ])
+            .output()
+            .ok()?;
+        if !rel_out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&rel_out.stdout).trim().to_string()
+    };
+    if raw.is_empty() {
+        return None;
+    }
+    let candidate = Path::new(&raw);
+    let resolved = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        repo_path.join(candidate)
+    };
+    let canonical = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+    Some(canonical.to_string_lossy().to_string())
 }
 
 /// Parse `git log --numstat` commits falling inside `[since_ms, until_ms]` (+24h buffer).
@@ -306,5 +386,108 @@ mod tests {
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0].insertions, 2);
         assert_eq!(outcomes[0].files_changed, 1);
+    }
+
+    #[test]
+    fn merges_worktrees_into_single_roi_row() {
+        use burnlog_core::config::{DiscoveryConfig, RepoEntry, UmbrellaConfig};
+        use burnlog_core::{ProjectsManifest, SessionRecord};
+
+        let dir = tempfile::tempdir().unwrap();
+        let main_dir = dir.path().join("repo-main");
+        let wt_dir = dir.path().join("repo-wt");
+        std::fs::create_dir_all(&main_dir).unwrap();
+        let main_str = main_dir.to_string_lossy().to_string();
+        let wt_str = wt_dir.to_string_lossy().to_string();
+
+        assert!(
+            Command::new("git")
+                .args(["-C", &main_str, "init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        Command::new("git")
+            .args(["-C", &main_str, "config", "user.name", "Test"])
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", &main_str, "config", "user.email", "test@example.com"])
+            .status()
+            .unwrap();
+        std::fs::write(main_dir.join("a.txt"), "one\n").unwrap();
+        Command::new("git")
+            .args(["-C", &main_str, "add", "a.txt"])
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", &main_str, "commit", "-q", "-m", "init"])
+            .status()
+            .unwrap();
+        assert!(
+            Command::new("git")
+                .args([
+                    "-C", &main_str, "worktree", "add", "-q", "-b", "feat", &wt_str
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let manifest = ProjectsManifest {
+            orgs: BTreeMap::new(),
+            repos: vec![RepoEntry {
+                org: "org-a".into(),
+                product: "app".into(),
+                repo: "app".into(),
+                remotes: vec![],
+                paths: vec![main_str.clone(), wt_str.clone()],
+                names: vec![],
+            }],
+            umbrella: UmbrellaConfig::default(),
+            discovery: DiscoveryConfig::default(),
+            path_rules: vec![],
+        };
+        let resolver = ManifestResolver::new(manifest);
+        let mut store = IndexStore::open_in_memory().unwrap();
+        let make_session = |id: &str, cwd: &str, cost: f64| SessionRecord {
+            session_key: format!("dev:claude:{id}"),
+            device_id: "dev".into(),
+            source: "claude".into(),
+            native_id: id.into(),
+            parent_session_key: None,
+            title_redacted: None,
+            cwd_primary: Some(cwd.into()),
+            org: None,
+            project: None,
+            repo: None,
+            started_at_ms: 0,
+            ended_at_ms: 0,
+            duration_active_ms: 1000,
+            total_cost_usd: cost,
+            is_local_model: false,
+            raw_extra_json: None,
+        };
+        store
+            .upsert_parse_batch(&burnlog_core::ParseBatch {
+                cursor: None,
+                sessions: vec![
+                    make_session("s1", &main_str, 12.5),
+                    make_session("s2", &wt_str, 7.5),
+                ],
+                turns: vec![],
+                tool_calls: vec![],
+                replace_sessions: vec![],
+            })
+            .unwrap();
+
+        let report = query_roi(&mut store, &resolver, &QueryFilter::default(), false).unwrap();
+        assert_eq!(report.repos_scanned, 1);
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].repo_label, "org-a/app");
+        assert_eq!(report.rows[0].sessions, 2);
+        assert!((report.rows[0].spend_usd - 20.0).abs() < 1e-6);
+        assert_eq!(report.rows[0].commits, 1);
+        assert_eq!(report.total_commits, 1);
     }
 }
