@@ -421,21 +421,74 @@ body {
   }
 }
 
-.chart-bars {
-  display: flex;
-  align-items: flex-end;
-  gap: 4px;
-  height: 180px;
+.chart-frame {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 10px;
+  row-gap: 6px;
   padding-top: var(--wc-space-inline);
 }
 
-.chart-axis {
+.chart-y {
   display: flex;
+  flex-direction: column;
   justify-content: space-between;
+  align-items: flex-end;
+  height: 180px;
   font-family: var(--wc-font-mono);
   font-size: var(--wc-text-label-small);
+  line-height: 1;
   color: var(--wc-on-surface-variant);
-  margin-top: var(--wc-space-inline);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chart-area {
+  position: relative;
+  height: 180px;
+}
+
+.chart-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.chart-grid-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed color-mix(in srgb, var(--wc-outline-variant) 75%, transparent);
+}
+
+.chart-grid-line.baseline {
+  border-top-style: solid;
+  border-top-color: var(--wc-outline-variant);
+}
+
+.chart-bars {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 100%;
+}
+
+.chart-x {
+  position: relative;
+  height: 18px;
+  font-family: var(--wc-font-mono);
+  font-size: var(--wc-text-label-small);
+  line-height: 16px;
+  color: var(--wc-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-x-tick {
+  position: absolute;
+  top: 0;
+  white-space: nowrap;
 }
 
 .bar-btn {
@@ -648,7 +701,18 @@ tr.detail-row td {
   border-radius: var(--wc-radius-full);
   overflow: hidden;
   background: var(--wc-tray);
-  margin: var(--wc-space-inline) 0 var(--wc-space-stack);
+  margin: var(--wc-space-inline) 0 4px;
+}
+
+.stack-axis {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--wc-font-mono);
+  font-size: var(--wc-text-label-small);
+  line-height: 16px;
+  color: var(--wc-on-surface-variant);
+  margin-bottom: var(--wc-space-stack);
+  font-variant-numeric: tabular-nums;
 }
 
 .stack-seg {
