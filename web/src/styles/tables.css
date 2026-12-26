@@ -123,6 +123,10 @@ tr.clickable:focus-visible .row-chev {
   overflow-x: auto;
 }
 
+.unmapped-paths td.mono {
+  overflow-wrap: anywhere;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
