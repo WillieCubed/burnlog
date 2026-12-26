@@ -126,10 +126,10 @@ where
         }
 
         match cat.as_str() {
-            "build_and_test" => code += 3,
-            "file_edit_write" => code += 2,
-            "git_and_pr" => ops += 1,
-            "other_shell" => ops += 1,
+            "build_and_test" => code += 4,
+            "file_edit_write" => code += 3,
+            "git_and_pr" => code += 2,
+            "other_shell" => {}
             "file_read_search" => research += 1,
             "mcp_tools" => {
                 if contains_any(&name, &["design", "image", "browser", "devtools"]) {
@@ -214,6 +214,26 @@ mod tests {
         );
         assert_eq!(classify_work_mode([]), "general");
         assert_eq!(classify_work_mode([("unknown", "other_tool")]), "general");
+    }
+
+    #[test]
+    fn realistic_coding_session_with_shell_and_git_classifies_as_code() {
+        let mut tools = vec![("Bash", "other_shell"); 25];
+        tools.extend(vec![("Read", "file_read_search"); 18]);
+        tools.extend(vec![("Bash", "git_and_pr"); 7]);
+        tools.extend(vec![("Edit", "file_edit_write"); 6]);
+        tools.extend(vec![("Bash", "build_and_test"); 5]);
+        assert_eq!(classify_work_mode(tools), "code");
+
+        assert_eq!(
+            classify_work_mode([
+                ("Bash", "ci_polling"),
+                ("Bash", "ci_log_reading"),
+                ("Bash", "deploy_script"),
+                ("Bash", "docker compose up"),
+            ]),
+            "ops"
+        );
     }
 
     #[test]
