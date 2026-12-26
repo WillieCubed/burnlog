@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.2.1 - 2026-12-26
+
+- You can bookmark, reload, and share a link to any page.
+- The browser tab shows which page you are on.
+- You can use the activity grid and tables with a keyboard or a screen reader.
+- Fixed Sessions freezing on a phone.
+- Pages load faster, especially for long sessions.
+- Context no longer makes you wait for the log check before showing numbers.
+- You can read the selected session in dark mode.
+- burnlog stops animations if your device asks for less motion.
+
 ## 1.2.0 - 2026-12-26
 
 - `burnlog models` shows spend, share, turns, and tokens for each model. `--breakdown` splits every row of `burnlog daily`, `weekly`, `monthly`, and `session` by model.
