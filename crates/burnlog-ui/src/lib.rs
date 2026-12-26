@@ -1,11 +1,14 @@
 //! Embedded local web UI served over axum bound strictly to 127.0.0.1.
 
+mod response_cache;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
 use anyhow::{Result, anyhow};
+use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -22,6 +25,8 @@ use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, ProjectsManifest, 
 use burnlog_pricing::PricingResolver;
 use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
+
+use crate::response_cache::{CacheKey, InputStamps, ResponseCache};
 
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 
@@ -41,6 +46,7 @@ pub struct AppState {
     pub manifest_path: Option<PathBuf>,
     resolver_cache: Arc<RwLock<Option<CachedResolver>>>,
     pricing_cache: Arc<RwLock<Option<Arc<PricingResolver>>>>,
+    response_cache: Arc<ResponseCache>,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -51,6 +57,7 @@ impl AppState {
             manifest_path,
             resolver_cache: Arc::new(RwLock::new(None)),
             pricing_cache: Arc::new(RwLock::new(None)),
+            response_cache: Arc::new(ResponseCache::default()),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -145,7 +152,7 @@ fn file_mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok().and_then(|m| m.modified().ok())
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
 pub struct ApiFilter {
     pub since: Option<String>,
     pub until: Option<String>,
@@ -262,6 +269,48 @@ fn open_ro(state: &AppState) -> Result<IndexStore> {
     }
 }
 
+/// Answer `route` from the response cache, running `compute` only when the index, its WAL, the
+/// manifest, or the filter differ from a stored response.
+///
+/// Only use this for responses that depend on nothing but those inputs and the loaded pricing.
+/// Handlers that read git history or log directories would otherwise serve stale results.
+async fn cached_json<T, F>(
+    state: Arc<AppState>,
+    route: &'static str,
+    filter: ApiFilter,
+    compute: F,
+) -> Response
+where
+    T: Serialize,
+    F: FnOnce(&AppState, &ApiFilter) -> Result<T> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(move || -> Result<Bytes> {
+        let generation = state.response_cache.generation();
+        // Stamp the files before querying. A write that lands mid-query then leaves the response
+        // under a stamp that no later request can match.
+        let key = CacheKey {
+            route,
+            inputs: InputStamps::read(
+                &state.cfg.index_path,
+                state.effective_manifest_path().as_deref(),
+            ),
+            filter,
+        };
+        if let Some(body) = state.response_cache.get(&key) {
+            return Ok(body);
+        }
+        let body = Bytes::from(serde_json::to_vec(&compute(&state, &key.filter)?)?);
+        state.response_cache.insert(key, body.clone(), generation);
+        Ok(body)
+    })
+    .await
+    {
+        Ok(Ok(body)) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
+        Ok(Err(e)) => err_resp(e),
+        Err(e) => err_resp(e.into()),
+    }
+}
+
 fn refresh_stats_json(stats: &IndexStats) -> serde_json::Value {
     serde_json::json!({
         "files_discovered": stats.files_discovered,
@@ -275,8 +324,8 @@ fn refresh_stats_json(stats: &IndexStats) -> serde_json::Value {
 }
 
 async fn api_summary(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let store = open_ro(&state)?;
+    cached_json(state, "summary", q, |state, q| {
+        let store = open_ro(state)?;
         let f = q.to_query();
         let rollup = query_rollup(&store, "daily", &f, None, None)?;
         let hours = query_hours(&store, &f, 15)?;
@@ -291,51 +340,36 @@ async fn api_summary(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilt
         }))
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 async fn api_timeseries(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ApiFilter>,
 ) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let store = open_ro(&state)?;
+    cached_json(state, "timeseries", q, |state, q| {
+        let store = open_ro(state)?;
         let rollup = query_rollup(&store, "daily", &q.to_query(), None, None)?;
         Ok(rollup)
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 async fn api_projects(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let store = open_ro(&state)?;
+    cached_json(state, "projects", q, |state, q| {
+        let store = open_ro(state)?;
         let resolver = state.get_resolver()?;
         let level = q.level.as_deref().unwrap_or("org");
         query_report(&store, &resolver, level, &q.to_query())
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 async fn api_projects_tree(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ApiFilter>,
 ) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let store = open_ro(&state)?;
+    cached_json(state, "projects/tree", q, |state, q| {
+        let store = open_ro(state)?;
         let resolver = state.get_resolver()?;
         let filter = q.to_query();
         Ok(ProjectsTree {
@@ -345,11 +379,6 @@ async fn api_projects_tree(
         })
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 async fn api_sessions(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
@@ -397,30 +426,20 @@ async fn api_session_detail(
 }
 
 async fn api_tools(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let store = open_ro(&state)?;
+    cached_json(state, "tools", q, |state, q| {
+        let store = open_ro(state)?;
         query_tools(&store, &q.to_query())
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 async fn api_bloat(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let store = open_ro(&state)?;
+    cached_json(state, "bloat", q, |state, q| {
+        let store = open_ro(state)?;
         let pricing = state.get_pricing()?;
         query_bloat(&store, &pricing, &q.to_query(), q.limit.unwrap_or(20))
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 async fn api_roi(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
@@ -447,44 +466,29 @@ async fn api_roi(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>)
 }
 
 async fn api_insights(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let store = open_ro(&state)?;
+    cached_json(state, "insights", q, |state, q| {
+        let store = open_ro(state)?;
         let pricing = state.get_pricing()?;
         query_insights(&store, &pricing, &q.to_query())
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 async fn api_outcomes(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let store = open_ro(&state)?;
+    cached_json(state, "outcomes", q, |state, q| {
+        let store = open_ro(state)?;
         let resolver = state.get_resolver()?;
         query_outcomes(&store, &resolver, &q.to_query())
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 async fn api_hours(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let store = open_ro(&state)?;
+    cached_json(state, "hours", q, |state, q| {
+        let store = open_ro(state)?;
         query_hours(&store, &q.to_query(), 15)
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 async fn api_audit(State(state): State<Arc<AppState>>) -> Response {
@@ -517,21 +521,29 @@ async fn api_devices(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
+fn refresh_index(state: &AppState) -> Result<IndexStats> {
+    let pricing = state.reload_pricing()?;
+    let _resolver = state.reload_resolver()?;
+    let mut store = IndexStore::open(&state.cfg.index_path)?;
+    let roots = DiscoveryRoots::from_env();
+    let ctx = AdapterContext {
+        device_id: state.cfg.device_id.clone(),
+        local_home: burnlog_core::local_home(),
+    };
+    run_indexer(&mut store, &roots, &pricing, &ctx)
+}
+
 async fn api_refresh(State(state): State<Arc<AppState>>) -> Response {
     // Serialize refreshes so concurrent clicks do not double-index into SQLite.
     let _refresh_guard = state.refresh_lock.lock().await;
     let state = Arc::clone(&state);
     match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let pricing = state.reload_pricing()?;
-        let _resolver = state.reload_resolver()?;
-        let mut store = IndexStore::open(&state.cfg.index_path)?;
-        let roots = DiscoveryRoots::from_env();
-        let ctx = AdapterContext {
-            device_id: state.cfg.device_id.clone(),
-            local_home: burnlog_core::local_home(),
-        };
-        let stats = run_indexer(&mut store, &roots, &pricing, &ctx)?;
-        Ok(refresh_stats_json(&stats))
+        let result = refresh_index(&state);
+        // Clear even when indexing fails, because pricing may already have been reloaded and the
+        // file stamps do not cover it. Clearing here rather than in the handler also covers a
+        // browser that disconnects before the refresh finishes.
+        state.response_cache.clear();
+        Ok(refresh_stats_json(&result?))
     })
     .await
     {
@@ -1156,5 +1168,135 @@ paths = ["/workspace/acme/app-one"]
         assert!(outcomes.json()["projects"].is_array());
 
         handle.abort();
+    }
+
+    async fn body_json(resp: Response) -> serde_json::Value {
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    /// Request a route whose body is the number of times it has been computed.
+    async fn computed_count(
+        state: &Arc<AppState>,
+        computed: &Arc<AtomicU64>,
+        filter: ApiFilter,
+    ) -> u64 {
+        let computed = Arc::clone(computed);
+        let resp = cached_json(Arc::clone(state), "test", filter, move |_, _| {
+            Ok(computed.fetch_add(1, Ordering::SeqCst) + 1)
+        })
+        .await;
+        body_json(resp).await.as_u64().unwrap()
+    }
+
+    #[tokio::test]
+    async fn repeated_requests_reuse_the_response_until_an_input_changes() {
+        let dir = TestDir::new("burnlog-ui-response-cache");
+        let state = Arc::new(seed_test_state(&dir, Some("")));
+        let computed = Arc::new(AtomicU64::new(0));
+        let all = ApiFilter::default;
+
+        assert_eq!(computed_count(&state, &computed, all()).await, 1);
+        assert_eq!(computed_count(&state, &computed, all()).await, 1);
+
+        let claude_only = ApiFilter {
+            source: Some("claude".into()),
+            ..Default::default()
+        };
+        assert_eq!(computed_count(&state, &computed, claude_only).await, 2);
+        assert_eq!(computed_count(&state, &computed, all()).await, 1);
+
+        // Keep the writer open so the change exists only in the WAL, as it does during a live sync.
+        let writer = IndexStore::open(&state.cfg.index_path).unwrap();
+        writer
+            .conn()
+            .execute("UPDATE sessions SET total_cost_usd = 9.0", [])
+            .unwrap();
+        assert_eq!(computed_count(&state, &computed, all()).await, 3);
+        assert_eq!(computed_count(&state, &computed, all()).await, 3);
+
+        std::fs::write(
+            state.manifest_path.as_ref().unwrap(),
+            "# regrouped projects\n",
+        )
+        .unwrap();
+        assert_eq!(computed_count(&state, &computed, all()).await, 4);
+
+        state.response_cache.clear();
+        assert_eq!(computed_count(&state, &computed, all()).await, 5);
+    }
+
+    #[tokio::test]
+    async fn cached_endpoint_reflects_index_writes() {
+        let dir = TestDir::new("burnlog-ui-cached-endpoint");
+        let state = seed_test_state(&dir, None);
+        let index_path = state.cfg.index_path.clone();
+        let cache = Arc::clone(&state.response_cache);
+        let (addr, handle) = spawn_server(state).await;
+
+        let first = http_get(addr, "/api/v1/summary").await;
+        assert_eq!(cache.len(), 1);
+        let second = http_get(addr, "/api/v1/summary").await;
+        assert_eq!(cache.len(), 1);
+        assert_eq!(first.body, second.body);
+
+        let deleted = IndexStore::open(&index_path)
+            .unwrap()
+            .conn()
+            .execute(
+                "DELETE FROM turns WHERE session_key = 'test-dev:codex:s2'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(deleted, 1);
+        let third = http_get(addr, "/api/v1/summary").await;
+        assert_eq!(third.json()["total_turns"], 1);
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn failed_responses_are_not_cached() {
+        let dir = TestDir::new("burnlog-ui-cache-errors");
+        let state = Arc::new(seed_test_state(&dir, None));
+        let resp = cached_json(
+            Arc::clone(&state),
+            "test",
+            ApiFilter::default(),
+            |_, _| -> Result<u64> { Err(anyhow!("query failed")) },
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(state.response_cache.len(), 0);
+    }
+
+    #[test]
+    fn response_cache_is_bounded_and_rejects_responses_older_than_a_clear() {
+        let cache = ResponseCache::default();
+        let key = |offset: usize| CacheKey {
+            route: "test",
+            filter: ApiFilter {
+                offset: Some(offset),
+                ..Default::default()
+            },
+            inputs: InputStamps::read(Path::new("missing.db"), None),
+        };
+        let body = Bytes::from_static(b"1");
+        let generation = cache.generation();
+        for offset in 0..response_cache::MAX_ENTRIES {
+            cache.insert(key(offset), body.clone(), generation);
+        }
+        assert!(cache.get(&key(0)).is_some());
+        cache.insert(key(response_cache::MAX_ENTRIES), body.clone(), generation);
+        assert_eq!(cache.len(), response_cache::MAX_ENTRIES);
+        assert!(cache.get(&key(0)).is_some());
+        assert!(cache.get(&key(1)).is_none());
+
+        cache.clear();
+        cache.insert(key(0), body, generation);
+        assert_eq!(cache.len(), 0);
     }
 }

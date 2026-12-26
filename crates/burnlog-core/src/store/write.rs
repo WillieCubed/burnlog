@@ -327,6 +327,8 @@ impl IndexStore {
         if outcomes.is_empty() {
             return Ok(());
         }
+        // Rescanning unchanged git history must leave the index file untouched, because the UI
+        // server treats any change to it as new data and drops its cached responses.
         let tx = self.conn.transaction()?;
         let mut stmt = tx.prepare_cached(
             "INSERT INTO git_outcomes (
@@ -339,7 +341,13 @@ impl IndexStore {
                 files_changed = excluded.files_changed,
                 pr_number = COALESCE(excluded.pr_number, git_outcomes.pr_number),
                 pr_merged_at_ms = COALESCE(excluded.pr_merged_at_ms, git_outcomes.pr_merged_at_ms),
-                ci_passed = COALESCE(excluded.ci_passed, git_outcomes.ci_passed)",
+                ci_passed = COALESCE(excluded.ci_passed, git_outcomes.ci_passed)
+             WHERE git_outcomes.insertions IS NOT excluded.insertions
+                OR git_outcomes.deletions IS NOT excluded.deletions
+                OR git_outcomes.files_changed IS NOT excluded.files_changed
+                OR git_outcomes.pr_number IS NOT COALESCE(excluded.pr_number, git_outcomes.pr_number)
+                OR git_outcomes.pr_merged_at_ms IS NOT COALESCE(excluded.pr_merged_at_ms, git_outcomes.pr_merged_at_ms)
+                OR git_outcomes.ci_passed IS NOT COALESCE(excluded.ci_passed, git_outcomes.ci_passed)",
         )?;
         for o in outcomes {
             stmt.execute(params![
