@@ -12,6 +12,7 @@ export function BloatView({
   tools,
   bloat,
   audit,
+  insights,
 }: {
   tools: ToolsResp;
   bloat: BloatResp;
@@ -152,6 +153,64 @@ export function BloatView({
           CI waits &amp; logs: <strong>{fmtUsd(tools.ci_waste_usd)}</strong> (
           {tools.ci_waste_share_pct.toFixed(1)}% of spend)
         </div>
+        {insights && (
+          <div class="bloat-insights-strip" aria-label="Context and waste metrics">
+            <div class="bloat-insight-item">
+              <span class="bloat-insight-head">
+                <span>&gt;200K context</span>
+                <RichTooltip
+                  title="Long-context turns (>200K)"
+                  body="Spend on turns where prompt context exceeded 200K tokens. Long prompts cost more per token and increase cache pressure."
+                />
+              </span>
+              <strong class="bloat-insight-val">
+                {fmtUsd(insights.context_tax.long_context_cost_usd)}
+              </strong>
+              <span class="bloat-insight-sub">
+                {insights.context_tax.long_context_share_pct.toFixed(1)}% of spend ·{" "}
+                {fmtNum(insights.context_tax.long_context_turns)}{" "}
+                {insights.context_tax.long_context_turns === 1 ? "turn" : "turns"}
+              </span>
+            </div>
+            <div class="bloat-insight-item">
+              <span class="bloat-insight-head">
+                <span>Post-compaction</span>
+                <RichTooltip
+                  title="Post-compaction spend"
+                  body="Spend in the first three turns after a context compaction, when caches are cold and agents rebuild working context."
+                />
+              </span>
+              <strong class="bloat-insight-val">
+                {fmtUsd(insights.context_tax.post_compaction_cost_usd)}
+              </strong>
+              <span class="bloat-insight-sub">
+                {insights.context_tax.post_compaction_share_pct.toFixed(1)}% of spend ·{" "}
+                {fmtNum(insights.context_tax.compactions)}{" "}
+                {insights.context_tax.compactions === 1 ? "compaction" : "compactions"}
+              </span>
+            </div>
+            <div class="bloat-insight-item">
+              <span class="bloat-insight-head">
+                <span>Error loops &amp; waits</span>
+                <RichTooltip
+                  title="Error loops & sleep waits"
+                  body={`${fmtUsd(insights.waste.error_cost_usd)} on failing tool calls and ${fmtUsd(insights.waste.sleep_wait_cost_usd)} on sleep waits. Sessions with repeated consecutive errors count as error-loop sessions.`}
+                />
+              </span>
+              <strong class="bloat-insight-val">
+                {fmtUsd(insights.waste.error_cost_usd + insights.waste.sleep_wait_cost_usd)}
+              </strong>
+              <span class="bloat-insight-sub">
+                {fmtNum(insights.waste.error_calls)}{" "}
+                {insights.waste.error_calls === 1 ? "error" : "errors"} ·{" "}
+                {fmtNum(insights.waste.sleep_wait_calls)}{" "}
+                {insights.waste.sleep_wait_calls === 1 ? "sleep" : "sleeps"} ·{" "}
+                {fmtNum(insights.waste.error_loop_sessions)} loop{" "}
+                {insights.waste.error_loop_sessions === 1 ? "session" : "sessions"}
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       <div class="two-col">

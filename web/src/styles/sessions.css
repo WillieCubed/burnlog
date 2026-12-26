@@ -268,3 +268,165 @@
 .session-full-page .ctx-cell {
   min-width: 240px;
 }
+
+/* Wave 3B: Bloat context/waste metric strip */
+.bloat-insights-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 20px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid color-mix(in srgb, var(--wc-outline-variant) 65%, transparent);
+}
+
+@media (max-width: 720px) {
+  .bloat-insights-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.bloat-insight-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bloat-insight-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--wc-text-label-medium);
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--wc-on-surface-variant);
+}
+
+.bloat-insight-val {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--wc-on-surface);
+  font-variant-numeric: tabular-nums;
+}
+
+.bloat-insight-sub {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--wc-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Wave 3B: Sessions cost distribution strip */
+.sessions-view {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.session-dist-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  padding: 8px 14px;
+  border-radius: var(--wc-radius-xl);
+  background: var(--wc-panel);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--wc-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+.session-dist-strip.in-card {
+  margin-bottom: 12px;
+  padding: 7px 12px;
+  border-radius: var(--wc-radius-lg);
+}
+
+.session-dist-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--wc-on-surface);
+  white-space: nowrap;
+}
+
+.session-dist-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.session-dist-item strong {
+  color: var(--wc-on-surface);
+  font-weight: 600;
+}
+
+/* Wave 3B: Projects work modes summary strip & unmapped tooltip row */
+.work-modes-card {
+  padding: 16px 20px;
+}
+
+.work-modes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.work-modes-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--wc-text-title-small);
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.work-modes-bar {
+  display: flex;
+  height: 8px;
+  border-radius: var(--wc-radius-full);
+  overflow: hidden;
+  background: var(--wc-tray);
+  margin-bottom: 10px;
+}
+
+.work-modes-seg {
+  height: 100%;
+  flex: none;
+}
+
+.work-modes-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.work-mode-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  color: var(--wc-on-surface-variant);
+}
+
+.work-mode-item strong {
+  color: var(--wc-on-surface);
+  font-weight: 600;
+}
+
+.unmapped-label-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

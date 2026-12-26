@@ -4,7 +4,7 @@ import { fmtShortDate } from "../charts";
 import { SortDir, SortHeader, toggleSort } from "../components/TableControls";
 import type { SessionSortKey } from "../hooks/useTabData";
 import { IconArrowLeft, IconPanelRight } from "../icons";
-import { formatAgent, formatSlugName } from "../ui";
+import { RichTooltip, formatAgent, formatSlugName } from "../ui";
 import { SessionDetailPane } from "./SessionDetailPane";
 
 function fmtSessionDate(ms: number): string {
@@ -16,11 +16,57 @@ function fmtSessionDate(ms: number): string {
   return fmtShortDate(`${y}-${m}-${day}`);
 }
 
+function SessionDistributionStrip({
+  distribution,
+  inCard,
+}: {
+  distribution: InsightsResp["distribution"];
+  inCard?: boolean;
+}) {
+  return (
+    <div
+      class={inCard ? "session-dist-strip in-card" : "session-dist-strip"}
+      aria-label="Session cost distribution"
+    >
+      <span class="session-dist-label">
+        <span>Session spend</span>
+        <RichTooltip
+          title="Session cost distribution"
+          body={`Percentiles across ${fmtNum(distribution.session_count)} ${distribution.session_count === 1 ? "session" : "sessions"}. Top 1% accounts for ${distribution.top_1pct_share_pct.toFixed(1)}% of total spend.`}
+        />
+      </span>
+      <span class="session-dist-item">
+        <span>Median</span>
+        <strong>{fmtUsd(distribution.p50_usd)}</strong>
+      </span>
+      <span class="session-dist-item">
+        <span>P90</span>
+        <strong>{fmtUsd(distribution.p90_usd)}</strong>
+      </span>
+      <span class="session-dist-item">
+        <span>P99</span>
+        <strong>{fmtUsd(distribution.p99_usd)}</strong>
+      </span>
+      <span class="session-dist-item">
+        <span>Top 5%</span>
+        <strong>{distribution.top_5pct_share_pct.toFixed(1)}%</strong>
+      </span>
+      {distribution.avg_cost_per_user_prompt !== null && (
+        <span class="session-dist-item">
+          <span>Avg / prompt</span>
+          <strong>{fmtUsd(distribution.avg_cost_per_user_prompt)}</strong>
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function SessionsView({
   rows,
   total,
   hasMore,
   loadingMore,
+  insights,
   sortKey,
   sortDir,
   orgLabels,
@@ -149,6 +195,8 @@ export function SessionsView({
   }
 
   const remaining = Math.max(0, total - rows.length);
+  const distribution =
+    insights && insights.distribution.session_count > 0 ? insights.distribution : null;
 
   if (paneDismissed) {
     return (
@@ -157,6 +205,7 @@ export function SessionsView({
           <h2 class="panel-title">Sessions</h2>
           <span class="panel-meta">{fmtNum(total)} total</span>
         </div>
+        {distribution && <SessionDistributionStrip distribution={distribution} inCard />}
         <div class="table-wrap">
           <table>
             <thead>
@@ -264,7 +313,9 @@ export function SessionsView({
   }
 
   return (
-    <div class="list-detail">
+    <div class="sessions-view">
+      {distribution && <SessionDistributionStrip distribution={distribution} />}
+      <div class="list-detail">
       <aside class="session-list-pane" aria-label="Session list">
         <div class="pane-list-head">
           <span class="pane-count">
@@ -396,6 +447,7 @@ export function SessionsView({
           <div class="card empty-state">Select a session from the list to inspect its turns.</div>
         )}
       </section>
+      </div>
     </div>
   );
 }

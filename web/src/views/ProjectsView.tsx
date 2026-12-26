@@ -21,9 +21,31 @@ function slugOf(key: string): string {
   return parts[parts.length - 1] ?? key;
 }
 
+const WORK_MODE_META: Record<string, { label: string; color: string }> = {
+  code: { label: "Code", color: "var(--wc-chart-1)" },
+  writing: { label: "Writing", color: "var(--wc-chart-2)" },
+  research: { label: "Research", color: "var(--wc-chart-3)" },
+  design: { label: "Design", color: "var(--wc-chart-4)" },
+  ops: { label: "Planning & ops", color: "var(--wc-chart-5)" },
+  general: { label: "General", color: "var(--wc-chart-6)" },
+};
+
+function workModeLabel(mode: string): string {
+  const key = mode.trim().toLowerCase();
+  if (WORK_MODE_META[key]) return WORK_MODE_META[key].label;
+  const spaced = mode.replace(/_/g, " ").trim();
+  return spaced ? spaced[0].toUpperCase() + spaced.slice(1) : mode;
+}
+
+function workModeColor(mode: string): string {
+  const key = mode.trim().toLowerCase();
+  return WORK_MODE_META[key]?.color ?? "var(--wc-chart-6)";
+}
+
 export function ProjectsView({
   data,
   tree,
+  insights,
   scopePrefix,
   copiedPath,
   immersive,
@@ -187,6 +209,34 @@ export function ProjectsView({
 
   const scopedTotal = useMemo(() => rows.reduce((acc, r) => acc + r.cost_usd, 0), [rows]);
   const scopedSessions = useMemo(() => rows.reduce((acc, r) => acc + r.sessions, 0), [rows]);
+  const workModes = useMemo(
+    () =>
+      insights?.work_mode_breakdown
+        ? insights.work_mode_breakdown.filter((wm) => wm.sessions > 0 || wm.cost_usd > 0)
+        : [],
+    [insights?.work_mode_breakdown],
+  );
+  const unmappedModeBreakdown = useMemo(() => {
+    const raw = insights?.unmapped_by_work_mode;
+    if (!raw) return null;
+    const entries = Object.entries(raw)
+      .filter(([, usd]) => usd > 0)
+      .sort((a, b) => b[1] - a[1]);
+    if (entries.length === 0) return null;
+    const totalUsd = entries.reduce((acc, [, usd]) => acc + usd, 0);
+    const preview = entries
+      .slice(0, 3)
+      .map(([mode, usd]) => `${workModeLabel(mode)} ${fmtUsd(usd)}`)
+      .join(" · ");
+    const subtitle = entries.length > 3 ? `${preview} · +${entries.length - 3} more` : preview;
+    const detail = entries
+      .map(([mode, usd]) => {
+        const share = totalUsd > 0 ? ((usd / totalUsd) * 100).toFixed(1) : "0.0";
+        return `${workModeLabel(mode)}: ${fmtUsd(usd)} (${share}%)`;
+      })
+      .join(" · ");
+    return { subtitle, detail };
+  }, [insights?.unmapped_by_work_mode]);
 
   const breadcrumbs = (
     <div class="breadcrumbs" aria-label="Project hierarchy">
@@ -329,6 +379,42 @@ export function ProjectsView({
         aria-hidden={immersive || undefined}
         inert={immersive || undefined}
       >
+        {!immersive && workModes.length > 0 && (
+          <div class="card work-modes-card" aria-label="Work modes summary">
+            <div class="work-modes-head">
+              <h2 class="work-modes-title">
+                <span>Work modes</span>
+                <RichTooltip
+                  title="Work mode classification"
+                  body="Spend grouped by the dominant tool-call pattern in each session across code, writing, research, design, planning & ops, and general work."
+                />
+              </h2>
+            </div>
+            <div class="work-modes-bar" aria-hidden="true">
+              {workModes.map((wm) => (
+                <div
+                  key={wm.work_mode}
+                  class="work-modes-seg"
+                  style={`width:${Math.max(0, wm.share_pct)}%; background:${workModeColor(wm.work_mode)};`}
+                />
+              ))}
+            </div>
+            <div class="work-modes-list">
+              {workModes.map((wm) => (
+                <span class="work-mode-item" key={wm.work_mode}>
+                  <span
+                    class="swatch"
+                    style={`background:${workModeColor(wm.work_mode)};`}
+                    aria-hidden="true"
+                  />
+                  <span>{workModeLabel(wm.work_mode)}</span>
+                  <strong>{fmtUsd(wm.cost_usd)}</strong>
+                  <span>({wm.share_pct.toFixed(1)}%)</span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
         <div class="card">
           <div class="panel-head">
             <h2 class="panel-title">{tableTitle}</h2>
@@ -435,9 +521,24 @@ export function ProjectsView({
                       >
                         <td>
                           <span class="cell-stack">
-                            <span class="cell-primary">{display.primary}</span>
-                            {display.secondary && (
-                              <span class="cell-secondary">{display.secondary}</span>
+                            {!drillable && unmappedModeBreakdown ? (
+                              <>
+                                <span class="unmapped-label-row">
+                                  <span class="cell-primary">{display.primary}</span>
+                                  <RichTooltip
+                                    title="Unmapped spend by work mode"
+                                    body={unmappedModeBreakdown.detail}
+                                  />
+                                </span>
+                                <span class="cell-secondary">{unmappedModeBreakdown.subtitle}</span>
+                              </>
+                            ) : (
+                              <>
+                                <span class="cell-primary">{display.primary}</span>
+                                {display.secondary && (
+                                  <span class="cell-secondary">{display.secondary}</span>
+                                )}
+                              </>
                             )}
                           </span>
                         </td>
