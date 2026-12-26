@@ -16,9 +16,12 @@ use crate::classify::{
     active_duration_ms, classify_claude_tool, estimate_injected_tokens, measure_payload_bytes,
     normalize_model, parse_timestamp_ms,
 };
-use crate::{AdapterContext, SourceAdapter, SourceTarget, check_file_cursor, open_buffered_reader};
+use crate::{
+    AdapterContext, SourceAdapter, SourceTarget, check_file_cursor, clean_title,
+    open_buffered_reader,
+};
 
-pub const PARSER_VERSION: u32 = 2;
+pub const PARSER_VERSION: u32 = 3;
 
 pub struct ClaudeAdapter;
 
@@ -101,6 +104,7 @@ impl SourceAdapter for ClaudeAdapter {
         let mut cwd_primary: Option<String> = None;
         let mut last_cwd: Option<String> = None;
         let mut user_prompts = 0u64;
+        let mut title: Option<String> = None;
         let mut line = String::new();
         let mut line_idx = 0u64;
         let mut reader = reader;
@@ -132,6 +136,10 @@ impl SourceAdapter for ClaudeAdapter {
             let has_user = !is_subagent
                 && (line.contains("\"type\":\"user\"") || line.contains("\"type\": \"user\""));
             if !has_assistant && !has_tool_result && !has_user {
+                if !is_subagent && let Some(saved) = parse_title_line(&line) {
+                    title = Some(saved);
+                    continue;
+                }
                 if cwd_primary.is_none()
                     && let Some(pos) = line.find("\"cwd\":\"")
                 {
@@ -369,14 +377,17 @@ impl SourceAdapter for ClaudeAdapter {
             .unwrap_or_else(|| timestamps.iter().copied().max().unwrap_or(0));
         let dur_ms = active_duration_ms(&mut timestamps, 900_000);
 
-        let session = if !turn_list.is_empty() || !tool_list.is_empty() {
+        // A title can arrive on its own after the last turn. Only an append may emit a session for
+        // it, because a log with a title and no usage is not a session worth listing.
+        let renamed = start_offset > 0 && title.is_some();
+        let session = if !turn_list.is_empty() || !tool_list.is_empty() || renamed {
             vec![SessionRecord {
                 session_key: session_key.clone(),
                 device_id: ctx.device_id.clone(),
                 source: "claude".to_string(),
                 native_id: parent_sid,
                 parent_session_key: None,
-                title_redacted: None,
+                title_redacted: title,
                 cwd_primary: if is_subagent { None } else { cwd_primary },
                 org: None,
                 project: None,
@@ -416,6 +427,21 @@ impl SourceAdapter for ClaudeAdapter {
             replace_sessions: Vec::new(),
         }))
     }
+}
+
+/// Read the title from an `ai-title` or `custom-title` line. Claude Code repeats these lines as a
+/// session grows, and the last one is current.
+fn parse_title_line(line: &str) -> Option<String> {
+    if !line.contains("-title\"") {
+        return None;
+    }
+    let obj: serde_json::Value = serde_json::from_str(line).ok()?;
+    let field = match obj.get("type")?.as_str()? {
+        "ai-title" => "aiTitle",
+        "custom-title" => "customTitle",
+        _ => return None,
+    };
+    clean_title(obj.get(field)?.as_str()?)
 }
 
 fn session_identity_from_path(path: &Path) -> (String, bool) {

@@ -108,6 +108,13 @@ pub struct TurnRecord {
     pub request_key: Option<String>,
 }
 
+/// A message a person typed into a session. Read from the agent's log on demand, never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserMessage {
+    pub timestamp_ms: i64,
+    pub text: String,
+}
+
 /// Normalized tool invocation stored in `tool_calls`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCallRecord {

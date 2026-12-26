@@ -1,9 +1,11 @@
 //! Write operations on `IndexStore`.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use rusqlite::params;
 
-use crate::model::{GitOutcome, OutcomeRecord, ParseBatch, SyncPeer};
+use crate::model::{GitOutcome, OutcomeRecord, ParseBatch, SyncPeer, make_session_key};
 
 use super::{IndexStore, now_ms};
 
@@ -231,6 +233,35 @@ impl IndexStore {
                 ],
             )?;
         }
+        Ok(())
+    }
+
+    /// Store titles, keyed by native session ID, for sessions already indexed on `device_id`.
+    pub fn update_session_titles(
+        &mut self,
+        device_id: &str,
+        source: &str,
+        titles: &HashMap<String, String>,
+    ) -> Result<()> {
+        if titles.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            // Only touch rows whose title changed, because the UI server treats any change to the
+            // index file as new data and drops its cached responses.
+            let mut stmt = tx.prepare_cached(
+                "UPDATE sessions SET title_redacted = ?2
+                 WHERE session_key = ?1 AND title_redacted IS NOT ?2",
+            )?;
+            for (native_id, title) in titles {
+                stmt.execute(params![
+                    make_session_key(device_id, source, native_id),
+                    title
+                ])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 

@@ -187,6 +187,28 @@ impl IndexStore {
         Ok(rows)
     }
 
+    /// Look up the `(device_id, source, native_id)` that a session key stands for.
+    pub fn session_identity(&self, session_key: &str) -> Result<Option<(String, String, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT device_id, source, native_id FROM sessions WHERE session_key = ?1",
+        )?;
+        let mut rows = stmt.query(params![session_key])?;
+        match rows.next()? {
+            Some(row) => Ok(Some((row.get(0)?, row.get(1)?, row.get(2)?))),
+            None => Ok(None),
+        }
+    }
+
+    /// List indexed log paths of `source` whose path contains `needle`.
+    pub fn indexed_paths_containing(&self, source: &str, needle: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT path FROM files_state WHERE source = ?1 AND instr(path, ?2) > 0 ORDER BY path",
+        )?;
+        let rows = stmt.query_map(params![source, needle], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
     /// Fetch turns for a single session ordered by `timestamp_ms`.
     pub fn list_turns_for_session(&self, session_key: &str) -> Result<Vec<TurnRecord>> {
         let mut stmt = self.conn.prepare_cached(

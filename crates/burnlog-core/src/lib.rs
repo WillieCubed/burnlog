@@ -8,7 +8,7 @@ pub mod store;
 pub use config::{BurnlogConfig, DeviceConfig, DevicesConfig, ProjectsManifest};
 pub use model::{
     FileCursor, GitOutcome, OutcomeRecord, ParseBatch, SessionRecord, SyncPeer, TokenCounts,
-    ToolCallRecord, TurnRecord, canonical_dedup_key, make_session_key,
+    ToolCallRecord, TurnRecord, UserMessage, canonical_dedup_key, make_session_key,
 };
 pub use paths::{
     DiscoveryRoots, cache_dir, config_dir, ensure_parent_dir, expand_home, index_db_path,

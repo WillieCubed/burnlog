@@ -14,6 +14,8 @@ use crate::shared::filtered_deduped_sessions;
 #[derive(Debug, Clone, Serialize)]
 pub struct TopSessionRow {
     pub session_key: String,
+    /// Title the agent app saved, when it saved one.
+    pub title: Option<String>,
     pub source: String,
     pub device_id: String,
     pub org: String,
@@ -122,7 +124,9 @@ pub fn query_sessions_page(
             if let Some(ref q) = needle {
                 let org_label = resolver.manifest().org_label(&attr.org);
                 let cwd = s.cwd_primary.as_deref().unwrap_or("");
-                let matched = attr.org.to_lowercase().contains(q)
+                let title = s.title_redacted.as_deref().unwrap_or("");
+                let matched = title.to_lowercase().contains(q)
+                    || attr.org.to_lowercase().contains(q)
                     || org_label.to_lowercase().contains(q)
                     || attr.product.to_lowercase().contains(q)
                     || attr.repo.to_lowercase().contains(q)
@@ -136,6 +140,7 @@ pub fn query_sessions_page(
             }
             Some(TopSessionRow {
                 session_key: s.session_key.clone(),
+                title: s.title_redacted.clone(),
                 source: s.source.clone(),
                 device_id: s.device_id.clone(),
                 org: attr.org,

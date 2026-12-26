@@ -18,7 +18,10 @@ use crate::classify::{
     active_duration_ms, classify_codex_tool, estimate_injected_tokens, measure_payload_bytes,
     normalize_model, parse_timestamp_ms,
 };
-use crate::{AdapterContext, SourceAdapter, SourceTarget, check_file_cursor, open_buffered_reader};
+use crate::{
+    AdapterContext, SourceAdapter, SourceTarget, check_file_cursor, load_titles,
+    open_buffered_reader,
+};
 
 pub const PARSER_VERSION: u32 = 3;
 
@@ -586,6 +589,14 @@ impl SourceAdapter for CodexAdapter {
             tool_calls: all_tools,
             replace_sessions,
         }))
+    }
+
+    fn session_titles(&self, roots: &DiscoveryRoots) -> HashMap<String, String> {
+        // `threads.title` holds the first message verbatim. Only `threads.name` is a title.
+        load_titles(
+            &roots.codex_home.join("state_5.sqlite"),
+            "SELECT id, name FROM threads WHERE name IS NOT NULL",
+        )
     }
 }
 
