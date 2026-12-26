@@ -14,7 +14,8 @@ use axum::{Json, Router};
 use burnlog_adapters::{AdapterContext, IndexStats, run_indexer};
 use burnlog_analytics::{
     AttributionReport, QueryFilter, SessionsQuery, query_audit, query_bloat, query_hours,
-    query_report, query_roi, query_rollup, query_sessions_page, query_tools,
+    query_insights, query_outcomes, query_report, query_roi, query_rollup, query_sessions_page,
+    query_tools,
 };
 use burnlog_attribution::ManifestResolver;
 use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, ProjectsManifest, config_dir};
@@ -192,6 +193,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/tools", get(api_tools))
         .route("/api/v1/bloat", get(api_bloat))
         .route("/api/v1/roi", get(api_roi))
+        .route("/api/v1/insights", get(api_insights))
+        .route("/api/v1/outcomes", get(api_outcomes))
         .route("/api/v1/hours", get(api_hours))
         .route("/api/v1/audit", get(api_audit))
         .route("/api/v1/devices", get(api_devices))
@@ -424,6 +427,34 @@ async fn api_roi(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>)
             &q.to_query(),
             q.with_prs.unwrap_or(false),
         )
+    })
+    .await
+    {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => err_resp(e),
+        Err(e) => err_resp(e.into()),
+    }
+}
+
+async fn api_insights(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
+    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let store = open_ro(&state)?;
+        let pricing = state.get_pricing()?;
+        query_insights(&store, &pricing, &q.to_query())
+    })
+    .await
+    {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => err_resp(e),
+        Err(e) => err_resp(e.into()),
+    }
+}
+
+async fn api_outcomes(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
+    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let store = open_ro(&state)?;
+        let resolver = state.get_resolver()?;
+        query_outcomes(&store, &resolver, &q.to_query())
     })
     .await
     {
@@ -873,6 +904,24 @@ paths = ["/workspace/acme/app-two"]
         let roi = http_get(addr, "/api/v1/roi").await;
         assert_eq!(roi.status, 200);
         assert!(roi.json().is_object());
+
+        let insights = http_get(addr, "/api/v1/insights").await;
+        assert_eq!(insights.status, 200);
+        let insights_json = insights.json();
+        assert_eq!(insights_json["total_sessions"], 2);
+        assert_eq!(insights_json["total_turns"], 2);
+        assert_eq!(
+            insights_json["concurrency"]["heatmap"]
+                .as_array()
+                .unwrap()
+                .len(),
+            168
+        );
+
+        let outcomes = http_get(addr, "/api/v1/outcomes").await;
+        assert_eq!(outcomes.status, 200);
+        let outcomes_json = outcomes.json();
+        assert!(outcomes_json["projects"].is_array());
 
         let hours = http_get(addr, "/api/v1/hours").await;
         assert_eq!(hours.status, 200);

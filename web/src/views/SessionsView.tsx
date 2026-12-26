@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { SessionDetailResp, SessionRow, fmtNum, fmtUsd } from "../api";
+import { InsightsResp, SessionDetailResp, SessionRow, fmtNum, fmtUsd } from "../api";
 import { fmtShortDate } from "../charts";
 import { SortDir, SortHeader, toggleSort } from "../components/TableControls";
 import type { SessionSortKey } from "../hooks/useTabData";
@@ -43,6 +43,7 @@ export function SessionsView({
   total: number;
   hasMore: boolean;
   loadingMore: boolean;
+  insights?: InsightsResp | null;
   sortKey: SessionSortKey;
   sortDir: SortDir;
   orgLabels: Map<string, string>;

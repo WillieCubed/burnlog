@@ -1,6 +1,6 @@
 import { Fragment } from "preact";
 import { useMemo, useState } from "preact/hooks";
-import { AuditResp, BloatResp, ToolsResp, fmtNum, fmtUsd } from "../api";
+import { AuditResp, BloatResp, InsightsResp, ToolsResp, fmtNum, fmtUsd } from "../api";
 import { SortDir, SortHeader, TableSearch, toggleSort } from "../components/TableControls";
 import { IconAlertTriangle, IconCheck, IconChevronRight, IconInfo } from "../icons";
 import { RichTooltip, formatCategory, formatSeverity } from "../ui";
@@ -16,6 +16,7 @@ export function BloatView({
   tools: ToolsResp;
   bloat: BloatResp;
   audit: AuditResp;
+  insights?: InsightsResp | null;
 }) {
   const [hoveredSeg, setHoveredSeg] = useState<BloatSegment | null>(null);
   const [pinnedSeg, setPinnedSeg] = useState<BloatSegment | null>(null);

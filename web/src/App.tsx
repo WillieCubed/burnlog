@@ -465,6 +465,7 @@ export function App() {
             data={data.summary}
             orgs={data.overviewOrgs}
             products={data.overviewProducts}
+            insights={data.insights}
             activeSource={source}
             globalSince={since}
             onToggleSource={(name) => setSource((prev) => (prev === name ? "" : name))}
@@ -486,6 +487,7 @@ export function App() {
           <ProjectsView
             data={data.projects}
             tree={data.projectTree}
+            insights={data.insights}
             scopePrefix={projectScope}
             copiedPath={copiedPath}
             immersive={spendMapImmersive}
@@ -535,6 +537,7 @@ export function App() {
             total={data.sessionsTotal}
             hasMore={data.sessionsHasMore}
             loadingMore={data.sessionsLoadingMore}
+            insights={data.insights}
             sortKey={sessionSort}
             sortDir={sessionDir}
             orgLabels={data.orgLabels}
@@ -558,12 +561,19 @@ export function App() {
           />
         )}
         {tab === "bloat" && data.tools && data.bloat && data.audit && !data.loading && (
-          <BloatView tools={data.tools} bloat={data.bloat} audit={data.audit} />
+          <BloatView
+            tools={data.tools}
+            bloat={data.bloat}
+            audit={data.audit}
+            insights={data.insights}
+          />
         )}
         {tab === "roi" && data.roi && data.devices && !data.loading && (
           <RoiView
             roi={data.roi}
             devices={data.devices}
+            insights={data.insights}
+            outcomes={data.outcomes}
             orgLabels={data.orgLabels}
             syncingPrs={data.syncingPrs}
             onSyncPrs={data.syncRoiPrs}

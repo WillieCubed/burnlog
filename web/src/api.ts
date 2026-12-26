@@ -188,6 +188,136 @@ export interface DevicesResp {
   }[];
 }
 
+export interface ProjectsTreeResp {
+  org: ProjectsResp;
+  product: ProjectsResp;
+  repo: ProjectsResp;
+}
+
+export interface InsightsResp {
+  total_cost_usd: number;
+  total_sessions: number;
+  total_turns: number;
+  total_tokens: number;
+  models: {
+    rows: {
+      model: string;
+      cost_usd: number;
+      share_pct: number;
+      turns: number;
+      tokens: number;
+      is_local: boolean;
+    }[];
+    local_offload_share_pct: number;
+    local_turns: number;
+    total_turns: number;
+  };
+  cache: {
+    cache_hit_rate_pct: number;
+    cache_read_tokens: number;
+    cache_write_5m_tokens: number;
+    cache_write_1h_tokens: number;
+    input_tokens: number;
+    est_cache_savings_usd: number;
+    est_cache_write_penalty_usd: number;
+  };
+  subagent: {
+    subagent_cost_usd: number;
+    primary_cost_usd: number;
+    subagent_share_pct: number;
+    subagent_turns: number;
+    subagent_sessions: number;
+  };
+  context_tax: {
+    long_context_turns: number;
+    long_context_cost_usd: number;
+    long_context_share_pct: number;
+    compactions: number;
+    post_compaction_turns: number;
+    post_compaction_cost_usd: number;
+    post_compaction_share_pct: number;
+  };
+  waste: {
+    error_calls: number;
+    error_cost_usd: number;
+    error_loop_sessions: number;
+    sleep_wait_calls: number;
+    sleep_wait_cost_usd: number;
+    ci_poll_calls: number;
+    ci_poll_cost_usd: number;
+    ci_log_calls: number;
+    ci_log_cost_usd: number;
+    total_waste_cost_usd: number;
+    total_waste_share_pct: number;
+  };
+  concurrency: {
+    peak_block_concurrency: number;
+    peak_block_start_iso: string | null;
+    avg_block_concurrency: number;
+    heatmap: {
+      weekday: number;
+      hour: number;
+      cost_usd: number;
+      turns: number;
+      sessions: number;
+    }[];
+  };
+  devices: {
+    device_id: string;
+    cost_usd: number;
+    share_pct: number;
+    sessions: number;
+    turns: number;
+    active_hours: number;
+  }[];
+  distribution: {
+    session_count: number;
+    p50_usd: number;
+    p90_usd: number;
+    p99_usd: number;
+    top_1pct_share_pct: number;
+    top_5pct_share_pct: number;
+    avg_cost_per_user_prompt: number | null;
+  };
+  work_mode_breakdown: {
+    work_mode: string;
+    sessions: number;
+    turns: number;
+    tokens: number;
+    cost_usd: number;
+    share_pct: number;
+  }[];
+  unmapped_by_work_mode: Record<string, number>;
+}
+
+export interface OutcomesResp {
+  total_tracked_outcomes: number;
+  total_inferred_artifacts: number;
+  total_spend_usd: number;
+  by_kind: Record<string, number>;
+  projects: {
+    project_key: string;
+    org: string;
+    repo: string;
+    sessions: number;
+    spend_usd: number;
+    active_hours: number;
+    tracked_outcomes_count: number;
+    inferred_artifact_count: number;
+    tracked_by_kind: Record<string, number>;
+    cost_per_outcome: number | null;
+  }[];
+  recent_outcomes: {
+    id: string;
+    project_key: string;
+    kind: string;
+    title: string;
+    occurred_ms: number;
+    count: number;
+    source: string;
+  }[];
+}
+
 export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, signal ? { signal } : undefined);
   if (!res.ok) {
