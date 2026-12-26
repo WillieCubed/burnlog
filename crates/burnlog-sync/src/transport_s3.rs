@@ -1,5 +1,7 @@
 //! S3/R2 SigV4 push/pull transport for `burnlog-bundle-v1` archives.
 
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use burnlog_core::{IndexStore, SyncPeer, now_ms};
 use chrono::{DateTime, Utc};
@@ -7,6 +9,40 @@ use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
 use crate::bundle::{BUNDLE_SCHEMA_VERSION, ImportSummary, export_bundle_zstd, import_bundle_zstd};
+
+const S3_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const S3_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn build_s3_client() -> Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .connect_timeout(S3_CONNECT_TIMEOUT)
+        .timeout(S3_REQUEST_TIMEOUT)
+        .build()
+        .context("failed to build S3 HTTP client")
+}
+
+/// Format the HTTP `Host` header, preserving any non-default port.
+pub(crate) fn host_header_for_url(parsed: &url::Url) -> Result<String> {
+    let host = parsed.host_str().context("S3 endpoint missing host")?;
+    Ok(match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
+}
+
+/// Percent-encode an S3 canonical URI path per AWS SigV4 (preserving `/` separators).
+pub(crate) fn encode_s3_uri_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{byte:02X}"));
+        }
+    }
+    out
+}
 
 /// Minimal S3/R2 SigV4 credentials resolved from `BURNLOG_S3_*` or `AWS_*` env vars.
 #[derive(Debug, Clone)]
@@ -95,15 +131,15 @@ pub fn push_s3(
         format!("{prefix}/{device_id}/latest.burnlog.zst")
     };
     let parsed_ep = url::Url::parse(&cfg.endpoint)?;
-    let host = parsed_ep.host_str().context("S3 endpoint missing host")?;
-    let canonical_uri = format!("/{bucket}/{key}");
+    let host = host_header_for_url(&parsed_ep)?;
+    let canonical_uri = encode_s3_uri_path(&format!("/{bucket}/{key}"));
     let target_url = format!("{}{canonical_uri}", cfg.endpoint);
     let (auth, amz_date, payload_hash) =
-        sigv4_auth_header(&cfg, "PUT", host, &canonical_uri, "", &bytes, Utc::now());
+        sigv4_auth_header(&cfg, "PUT", &host, &canonical_uri, "", &bytes, Utc::now());
 
-    reqwest::blocking::Client::new()
+    build_s3_client()?
         .put(&target_url)
-        .header("Host", host)
+        .header("Host", &host)
         .header("x-amz-date", amz_date)
         .header("x-amz-content-sha256", payload_hash)
         .header("Authorization", auth)
@@ -129,15 +165,15 @@ pub fn pull_s3_peer(
         format!("{prefix}/{peer_device_id}/latest.burnlog.zst")
     };
     let parsed_ep = url::Url::parse(&cfg.endpoint)?;
-    let host = parsed_ep.host_str().context("S3 endpoint missing host")?;
-    let canonical_uri = format!("/{bucket}/{key}");
+    let host = host_header_for_url(&parsed_ep)?;
+    let canonical_uri = encode_s3_uri_path(&format!("/{bucket}/{key}"));
     let target_url = format!("{}{canonical_uri}", cfg.endpoint);
     let (auth, amz_date, payload_hash) =
-        sigv4_auth_header(&cfg, "GET", host, &canonical_uri, "", &[], Utc::now());
+        sigv4_auth_header(&cfg, "GET", &host, &canonical_uri, "", &[], Utc::now());
 
-    let bytes = reqwest::blocking::Client::new()
+    let bytes = build_s3_client()?
         .get(&target_url)
-        .header("Host", host)
+        .header("Host", &host)
         .header("x-amz-date", amz_date)
         .header("x-amz-content-sha256", payload_hash)
         .header("Authorization", auth)
@@ -217,5 +253,30 @@ mod tests {
             )
         );
         assert_eq!(hash.len(), 64);
+    }
+
+    #[test]
+    fn host_header_preserves_non_default_ports() {
+        let custom = url::Url::parse("http://127.0.0.1:9000").unwrap();
+        assert_eq!(host_header_for_url(&custom).unwrap(), "127.0.0.1:9000");
+        let default_https = url::Url::parse("https://s3.amazonaws.com:443").unwrap();
+        assert_eq!(
+            host_header_for_url(&default_https).unwrap(),
+            "s3.amazonaws.com"
+        );
+        let default_http = url::Url::parse("http://minio.local:80").unwrap();
+        assert_eq!(host_header_for_url(&default_http).unwrap(), "minio.local");
+    }
+
+    #[test]
+    fn canonical_uri_percent_encodes_segments_without_encoding_slashes() {
+        assert_eq!(
+            encode_s3_uri_path("/my-bucket/pre fix/dev+1#a/latest.burnlog.zst"),
+            "/my-bucket/pre%20fix/dev%2B1%23a/latest.burnlog.zst"
+        );
+        assert_eq!(
+            encode_s3_uri_path("/bucket/a-z_0.9~ok/file.zst"),
+            "/bucket/a-z_0.9~ok/file.zst"
+        );
     }
 }

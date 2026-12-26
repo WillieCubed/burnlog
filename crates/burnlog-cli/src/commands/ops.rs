@@ -71,6 +71,22 @@ pub(crate) fn run_export(
     Ok(())
 }
 
+fn expand_sync_path(path: PathBuf) -> PathBuf {
+    PathBuf::from(burnlog_core::expand_home(&path.to_string_lossy(), None))
+}
+
+fn pull_ssh_with_warning(store: &mut IndexStore, host: &str, remote_bin: &str, since_cursor: i64) {
+    match pull_ssh(store, host, remote_bin, since_cursor) {
+        Ok(s) => println!(
+            "pulled {} sessions, {} turns, {} tool calls from ssh:{host}",
+            s.sessions, s.turns, s.tool_calls
+        ),
+        Err(e) => {
+            eprintln!("warning: {e} (keeping previously cached peer data intact)")
+        }
+    }
+}
+
 pub(crate) fn run_sync(cfg: &BurnlogConfig, action: SyncCmd) -> Result<()> {
     match action {
         SyncCmd::Push {
@@ -82,7 +98,9 @@ pub(crate) fn run_sync(cfg: &BurnlogConfig, action: SyncCmd) -> Result<()> {
             let dev_cfg = DevicesConfig::load_default()
                 .map(|(_, c)| c)
                 .unwrap_or_default();
-            let eff_dir = dir.or_else(|| dev_cfg.sync.folder.map(PathBuf::from));
+            let eff_dir = dir
+                .or_else(|| dev_cfg.sync.folder.map(PathBuf::from))
+                .map(expand_sync_path);
             let eff_s3 = s3.or(dev_cfg.sync.s3_uri);
             if let Some(d) = eff_dir {
                 let (dst, hash) = push_folder(&store, &d, &cfg.device_id, since_cursor)?;
@@ -103,18 +121,21 @@ pub(crate) fn run_sync(cfg: &BurnlogConfig, action: SyncCmd) -> Result<()> {
             since_cursor,
         } => {
             let mut store = IndexStore::open(&cfg.index_path)?;
+            let dev_cfg = DevicesConfig::load_default()
+                .map(|(_, c)| c)
+                .unwrap_or_default();
             if let Some(host) = peer {
-                let bin = remote_bin.unwrap_or_else(|| "burnlog".to_string());
-                match pull_ssh(&mut store, &host, &bin, since_cursor) {
-                    Ok(s) => println!(
-                        "pulled {} sessions, {} turns, {} tool calls from ssh:{host}",
-                        s.sessions, s.turns, s.tool_calls
-                    ),
-                    Err(e) => {
-                        eprintln!("warning: {e} (keeping previously cached peer data intact)")
-                    }
-                }
-            } else if let Some(d) = dir {
+                let bin = remote_bin
+                    .or_else(|| {
+                        dev_cfg
+                            .devices
+                            .iter()
+                            .find(|d| d.name == host || d.ssh.as_deref() == Some(host.as_str()))
+                            .and_then(|d| d.burnlog_bin.clone())
+                    })
+                    .unwrap_or_else(|| "burnlog".to_string());
+                pull_ssh_with_warning(&mut store, &host, &bin, since_cursor);
+            } else if let Some(d) = dir.map(expand_sync_path) {
                 let list = pull_folder(&mut store, &d, &cfg.device_id)?;
                 println!("pulled {} bundle(s) from {}", list.len(), d.display());
             } else if let Some(uri) = s3 {
@@ -125,9 +146,54 @@ pub(crate) fn run_sync(cfg: &BurnlogConfig, action: SyncCmd) -> Result<()> {
                     s.sessions, s.turns
                 );
             } else {
-                anyhow::bail!(
-                    "specify --peer <host>, --dir <path>, or --s3 s3://<bucket>/<prefix>"
-                );
+                let mut did_any = false;
+                for dev in &dev_cfg.devices {
+                    if dev.local || dev.name == cfg.device_id {
+                        continue;
+                    }
+                    if let Some(host) = dev.ssh.as_deref().filter(|s| !s.is_empty()) {
+                        let bin = dev.burnlog_bin.as_deref().unwrap_or("burnlog");
+                        pull_ssh_with_warning(&mut store, host, bin, since_cursor);
+                        did_any = true;
+                    }
+                }
+                if let Some(folder) = dev_cfg.sync.folder.filter(|s| !s.is_empty()) {
+                    let d = expand_sync_path(PathBuf::from(folder));
+                    let list = pull_folder(&mut store, &d, &cfg.device_id)?;
+                    println!("pulled {} bundle(s) from {}", list.len(), d.display());
+                    did_any = true;
+                }
+                if let Some(uri) = dev_cfg.sync.s3_uri.filter(|s| !s.is_empty()) {
+                    if let Some(pid) = peer_id {
+                        let s = pull_s3_peer(&mut store, &uri, &pid)?;
+                        println!(
+                            "pulled {} sessions, {} turns from s3:{pid}",
+                            s.sessions, s.turns
+                        );
+                        did_any = true;
+                    } else {
+                        for dev in &dev_cfg.devices {
+                            if dev.local || dev.name == cfg.device_id {
+                                continue;
+                            }
+                            match pull_s3_peer(&mut store, &uri, &dev.name) {
+                                Ok(s) => println!(
+                                    "pulled {} sessions, {} turns from s3:{}",
+                                    s.sessions, s.turns, dev.name
+                                ),
+                                Err(e) => eprintln!(
+                                    "warning: {e} (keeping previously cached peer data intact)"
+                                ),
+                            }
+                            did_any = true;
+                        }
+                    }
+                }
+                if !did_any {
+                    anyhow::bail!(
+                        "specify --peer <host>, --dir <path>, or --s3 s3://<bucket>/<prefix>"
+                    );
+                }
             }
         }
         SyncCmd::ImportLegacy {
