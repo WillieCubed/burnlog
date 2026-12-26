@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 1.1.0 - 2026-12-26
+
+- Sessions show the title that Claude Code, Codex, or Antigravity saved for them, and the session filter matches it.
+- The session page lists your messages with what each one cost. `burnlog messages <session>` prints the same list. The text is read from the agent's log each time and is never stored.
+- Stopping a refresh partway no longer leaves session totals out of date.
+- The session page fits a phone screen.
+
 ## 1.0.1 - 2026-12-26
 
 - Fixed Codex totals that lost usage from forked sessions, counted history copied into a fork again, and could change between refreshes of the same logs.
