@@ -90,7 +90,7 @@ tr.clickable:focus-visible .row-chev {
   width: 224px;
   padding: 5px 28px 5px 30px;
   border: 1px solid color-mix(in srgb, var(--wc-outline-variant) 85%, transparent);
-  border-radius: var(--wc-radius-full);
+  border-radius: var(--wc-radius-lg);
   background: var(--wc-panel);
   color: var(--wc-on-surface);
   font: inherit;

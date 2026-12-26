@@ -13,6 +13,10 @@ import {
 } from "./math";
 import { IconArrowLeft } from "../icons";
 
+// Each level is one group padding tighter than its parent, so nested corners stay parallel.
+const GROUP_PAD = 4;
+const BOX_RADII = [12, 8, 4];
+
 export interface TreemapNode {
   key: string;
   /** "more" stands for several boxes too small to label. */
@@ -226,8 +230,8 @@ export function TreemapChart({
 
       if (canNest) {
         const headerH = depth === 0 ? 26 : 22;
-        const pad = depth === 0 ? 5 : 4;
-        const radius = depth === 0 ? 11 : 8;
+        const pad = GROUP_PAD;
+        const radius = BOX_RADII[depth] ?? 4;
         const fillPct = depth === 0 ? "15%" : "26%";
         const strokePct = depth === 0 ? "45%" : "58%";
         const valText = rw >= 165 ? fmtWholeUsd(node.value) : "";
@@ -270,7 +274,7 @@ export function TreemapChart({
         };
       }
 
-      const leafRadius = depth === 0 ? 10 : depth === 1 ? 7 : 5;
+      const leafRadius = BOX_RADII[depth] ?? 4;
       const fillOpacity = siblingRank === 0 ? 1 : siblingRank === 1 ? 0.9 : 0.82;
       const label = labelFor(node, rw, rh);
       const leafClip = label ? nextClip(rx + 4, ry + 2, rw - 8, rh - 4) : null;
