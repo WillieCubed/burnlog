@@ -339,3 +339,80 @@ export function chooseLabelPlacement(
 export function sanitizeSvgId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, "");
 }
+
+export type BoxLabel =
+  | { direction: "across"; lines: string[]; sub: string | null }
+  | { direction: "down"; text: string; sub: string | null };
+
+// Averages for the 13px and 11.5px label styles in charts.css.
+const LABEL_CHAR_W = 6.6;
+const LABEL_SUB_CHAR_W = 6.2;
+const LABEL_PAD = 14;
+
+function wrapInTwo(text: string, maxLen: number): string[] {
+  // A name this short reads better turned down the box than split in two.
+  if (text.length <= Math.max(maxLen, 8)) return [text];
+  // Break after a space or hyphen so the pieces still join back into the full name.
+  const at = Math.max(text.lastIndexOf(" ", maxLen), text.lastIndexOf("-", maxLen - 1) + 1);
+  if (at <= 0) return [text];
+  return [text.slice(0, at).trimEnd(), text.slice(at).trimStart()];
+}
+
+/**
+ * Pick the label that fits a box: across it, or down it when the box is tall and narrow.
+ * `subs` lists the second line from longest to shortest. Returns null when no name would be readable.
+ */
+export function fitBoxLabel(
+  label: string,
+  subs: string[],
+  width: number,
+  height: number,
+): BoxLabel | null {
+  const across = Math.floor((width - LABEL_PAD) / LABEL_CHAR_W);
+  const down = Math.floor((height - LABEL_PAD) / LABEL_CHAR_W);
+  const lines = height >= 60 ? wrapInTwo(label, across) : [label];
+  const fitsAcross = height >= 18 && lines.every((l) => l.length <= across);
+
+  if (!fitsAcross && width >= 20 && height > width && down >= Math.min(label.length, 8)) {
+    const sub = subs.find((s) => label.length + s.length + 2 <= down) ?? null;
+    return { direction: "down", text: shortLabel(label, down), sub };
+  }
+  if (height < 18 || (!fitsAcross && across < 7)) return null;
+  const subRoom = height >= 26 + lines.length * 17;
+  const sub = subRoom
+    ? subs.find((s) => s.length * LABEL_SUB_CHAR_W <= width - LABEL_PAD) ?? null
+    : null;
+  return { direction: "across", lines: lines.map((l) => shortLabel(l, across)), sub };
+}
+
+/**
+ * Lay out boxes and combine the smallest ones until every box can carry its label.
+ * When no combination labels everything, the one that leaves the fewest unlabeled wins.
+ */
+export function layoutLabeled<T extends { value: number }>(
+  items: T[],
+  bx: number,
+  by: number,
+  width: number,
+  height: number,
+  combine: (smallest: T[]) => T,
+  hasLabel: (rect: LayoutRect<T>) => boolean,
+  maxBoxes = 24,
+): LayoutRect<T>[] {
+  const sorted = items.filter((i) => i.value > 0).sort((a, b) => b.value - a.value);
+  let best: LayoutRect<T>[] = [];
+  let bestUnlabeled = Infinity;
+  for (let kept = sorted.length; kept >= 1; kept--) {
+    if (kept === sorted.length - 1 || (kept < sorted.length ? kept + 1 : kept) > maxBoxes) continue;
+    const boxes =
+      kept === sorted.length ? sorted : [...sorted.slice(0, kept), combine(sorted.slice(kept))];
+    const rects = layoutSquarified(boxes, bx, by, width, height);
+    const unlabeled = boxes.length - rects.filter(hasLabel).length;
+    if (unlabeled < bestUnlabeled) {
+      best = rects;
+      bestUnlabeled = unlabeled;
+    }
+    if (unlabeled === 0) break;
+  }
+  return best;
+}

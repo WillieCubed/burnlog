@@ -272,26 +272,39 @@
   font-variant-numeric: tabular-nums;
 }
 
-.treemap-wrap {
-  margin: 0;
+.treemap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 560px;
 }
 
-.treemap-wrap.immersive {
+.treemap.immersive {
   flex: 1;
   min-height: 0;
   width: 100%;
   height: 100%;
 }
 
+.treemap-wrap {
+  flex: 1;
+  min-height: 0;
+}
+
 .treemap-svg {
   width: 100%;
-  height: auto;
+  height: 100%;
   display: block;
 }
 
-.treemap-wrap.immersive .treemap-svg {
-  width: 100%;
-  height: 100%;
+.treemap-opened {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.treemap-opened-title {
+  font-weight: 600;
 }
 
 .treemap-stage {
@@ -409,9 +422,8 @@
   opacity: 0.92;
 }
 
-.treemap-compact {
-  font-size: 11px;
-  font-weight: 600;
+.treemap-more .treemap-text {
+  fill: var(--wc-on-surface);
 }
 
 .breadcrumbs {
@@ -810,4 +822,23 @@
   width: 10px;
   height: 10px;
   border-radius: 2px;
+}
+
+@media (hover: none) {
+  .chart-hint {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  /* The readout takes its own line so the expand button stays put when a box is tapped. */
+  .spend-map-card .panel-head-actions {
+    display: contents;
+  }
+
+  .spend-map-card .panel-head .chart-readout {
+    order: 1;
+    width: 100%;
+    white-space: normal;
+  }
 }

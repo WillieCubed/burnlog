@@ -4,14 +4,18 @@ import {
   CHART_COLORS,
   LayoutRect,
   fmtWholeUsd,
-  layoutSquarified,
   sanitizeSvgId,
   shortLabel,
+  BoxLabel,
+  fitBoxLabel,
+  layoutLabeled,
 } from "./math";
+import { IconArrowLeft } from "../icons";
 
 export interface TreemapNode {
   key: string;
-  kind: "org" | "product" | "repo";
+  /** "more" stands for several boxes too small to label. */
+  kind: "org" | "product" | "repo" | "more";
   label: string;
   pathLabel: string;
   value: number;
@@ -20,6 +24,16 @@ export interface TreemapNode {
   tokens: number;
   drillable: boolean;
   children?: TreemapNode[];
+}
+
+export type SelectableNode = TreemapNode & { kind: "org" | "product" | "repo" };
+
+interface OpenedBoxes {
+  /** The chart data these boxes came from. New data closes them. */
+  source: TreemapNode[];
+  title: string;
+  color: string | null;
+  nodes: TreemapNode[];
 }
 
 interface ClipDef {
@@ -60,14 +74,58 @@ interface LaidOutLeaf {
   rh: number;
   leafRadius: number;
   fillOpacity: number;
-  showFull: boolean;
-  showCompact: boolean;
-  displayLabel: string;
-  subLabel: string;
+  label: BoxLabel | null;
   leafClip: string | null;
 }
 
 type LaidOutItem = LaidOutGroup | LaidOutLeaf;
+
+function boxGap(depth: number): number {
+  return depth === 0 ? 4 : depth === 1 ? 3 : 2.5;
+}
+
+function labelFor(node: TreemapNode, width: number, height: number): BoxLabel | null {
+  const usd = fmtWholeUsd(node.value);
+  return fitBoxLabel(node.label, [`${usd} · ${node.sharePct.toFixed(1)}%`, usd], width, height);
+}
+
+function combineNodes(parent: TreemapNode | null, nodes: TreemapNode[]): TreemapNode {
+  const total = (pick: (n: TreemapNode) => number) => nodes.reduce((sum, n) => sum + pick(n), 0);
+  const label = `${nodes.length} more`;
+  return {
+    key: `${parent ? `${parent.key}/` : ""}(more)`,
+    kind: "more",
+    label,
+    pathLabel: parent ? `${parent.pathLabel} › ${label}` : label,
+    value: total((n) => n.value),
+    sharePct: total((n) => n.sharePct),
+    sessions: total((n) => n.sessions),
+    tokens: total((n) => n.tokens),
+    drillable: true,
+    children: nodes,
+  };
+}
+
+function layoutNodes(
+  nodes: TreemapNode[],
+  parent: TreemapNode | null,
+  depth: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): LayoutRect<TreemapNode>[] {
+  const gap = boxGap(depth);
+  return layoutLabeled(
+    nodes,
+    x,
+    y,
+    w,
+    h,
+    (smallest) => combineNodes(parent, smallest),
+    (rect) => labelFor(rect.item, rect.w - gap, rect.h - gap) !== null,
+  );
+}
 
 export function TreemapChart({
   nodes,
@@ -82,21 +140,24 @@ export function TreemapChart({
   immersive?: boolean;
   zoomKey?: string;
   onHover: (node: TreemapNode | null) => void;
-  onSelect: (node: TreemapNode) => void;
+  onSelect: (node: SelectableNode) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const clipPrefix = `tm-${sanitizeSvgId(useId())}`;
-  const [size, setSize] = useState<{ w: number; h: number }>({ w: 1360, h: 740 });
+  const [size, setSize] = useState<{ w: number; h: number }>({ w: 1000, h: 560 });
+
+  const [openedStack, setOpenedStack] = useState<OpenedBoxes[]>([]);
+  const openedBoxes = openedStack.filter((o) => o.source === nodes);
+  const opened = openedBoxes[openedBoxes.length - 1] ?? null;
 
   useEffect(() => {
-    if (!immersive) return;
     const el = wrapRef.current;
     if (!el) return;
     const update = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         setSize({
-          w: Math.max(320, Math.round(rect.width)),
+          w: Math.max(240, Math.round(rect.width)),
           h: Math.max(240, Math.round(rect.height)),
         });
       }
@@ -109,10 +170,9 @@ export function TreemapChart({
     }
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
-  }, [immersive]);
+  }, []);
 
-  const W = immersive ? size.w : 1000;
-  const H = immersive ? size.h : 360;
+  const { w: W, h: H } = size;
 
   // Layout is decoupled from hoveredKey so hover transitions never recompute squarified geometry.
   const { items, clips } = useMemo(() => {
@@ -132,7 +192,7 @@ export function TreemapChart({
       siblingRank: number,
     ): LaidOutItem | null => {
       const node = rect.item;
-      const gap = depth === 0 ? 4 : depth === 1 ? 3 : 2.5;
+      const gap = boxGap(depth);
       const rx = rect.x + gap / 2;
       const ry = rect.y + gap / 2;
       const rw = Math.max(0, rect.w - gap);
@@ -140,14 +200,11 @@ export function TreemapChart({
       if (rw < 3 || rh < 3) return null;
 
       const children = node.children ?? [];
-      const minW0 = immersive ? 96 : 116;
-      const minH0 = immersive ? 64 : 76;
-      const minW1 = immersive ? 112 : 136;
-      const minH1 = immersive ? 72 : 88;
       const canNest =
+        node.kind !== "more" &&
         children.length > 0 &&
-        ((depth === 0 && rw >= minW0 && rh >= minH0) ||
-          (depth === 1 && rw >= minW1 && rh >= minH1 && children.length >= 2));
+        ((depth === 0 && rw >= 96 && rh >= 64) ||
+          (depth === 1 && rw >= 112 && rh >= 72 && children.length >= 2));
 
       if (canNest) {
         const headerH = depth === 0 ? 26 : 22;
@@ -161,8 +218,10 @@ export function TreemapChart({
         const charW = depth === 0 ? 7.0 : 6.4;
         const titleChars = Math.max(4, Math.floor(availTitleW / charW));
         const headerClip = nextClip(rx + 6, ry, rw - 12, headerH);
-        const innerRects = layoutSquarified(
-          children.slice(0, 20),
+        const innerRects = layoutNodes(
+          children,
+          node,
+          depth + 1,
           rx + pad,
           ry + headerH,
           rw - pad * 2,
@@ -195,10 +254,8 @@ export function TreemapChart({
 
       const leafRadius = depth === 0 ? 10 : depth === 1 ? 7 : 5;
       const fillOpacity = siblingRank === 0 ? 1 : siblingRank === 1 ? 0.9 : 0.82;
-      const showFull = immersive ? rw >= 92 && rh >= 40 : rw >= 104 && rh >= 44;
-      const showCompact = !showFull && rw >= 54 && rh >= 24;
-      const maxChars = Math.max(4, Math.floor((rw - 16) / 6.7));
-      const leafClip = showFull || showCompact ? nextClip(rx + 4, ry + 2, rw - 8, rh - 4) : null;
+      const label = labelFor(node, rw, rh);
+      const leafClip = label ? nextClip(rx + 4, ry + 2, rw - 8, rh - 4) : null;
       return {
         type: "leaf",
         node,
@@ -210,25 +267,26 @@ export function TreemapChart({
         rh,
         leafRadius,
         fillOpacity,
-        showFull,
-        showCompact,
-        displayLabel: shortLabel(node.label, maxChars),
-        subLabel: `${fmtWholeUsd(node.value)} · ${node.sharePct.toFixed(1)}%`,
+        label,
         leafClip,
       };
     };
 
-    const topRects = layoutSquarified(nodes.slice(0, 24), 0, 0, W, H);
+    const colors = new Map(
+      nodes.map((n, i) => [
+        n.key,
+        n.key.startsWith("unmapped") ? "var(--wc-chart-6)" : CHART_COLORS[i % CHART_COLORS.length],
+      ]),
+    );
+    const topRects = layoutNodes(opened?.nodes ?? nodes, null, 0, 0, 0, W, H);
     const out: LaidOutItem[] = [];
     topRects.forEach((rect, i) => {
-      const color = rect.item.key.startsWith("unmapped")
-        ? "var(--wc-chart-6)"
-        : CHART_COLORS[i % CHART_COLORS.length];
-      const built = buildItem(rect, color, 0, 0);
+      const color = opened?.color ?? colors.get(rect.item.key) ?? "var(--wc-chart-6)";
+      const built = buildItem(rect, color, 0, opened?.color ? i : 0);
       if (built) out.push(built);
     });
     return { items: out, clips: clipDefs };
-  }, [nodes, W, H, immersive, clipPrefix]);
+  }, [nodes, opened, W, H, clipPrefix]);
 
   if (nodes.length === 0) return null;
 
@@ -236,6 +294,36 @@ export function TreemapChart({
   const isInHoveredBranch = (key: string) =>
     hoveredKey !== null &&
     (hoveredKey === key || hoveredKey.startsWith(`${key}/`) || key.startsWith(`${hoveredKey}/`));
+
+  const renderLabel = ({ rx, ry, rw, rh }: LaidOutLeaf, label: BoxLabel) => {
+    if (label.direction === "down") {
+      return (
+        <text transform={`translate(${rx + rw / 2 - 4} ${ry + 9}) rotate(90)`} class="treemap-text">
+          <tspan class="treemap-title">{label.text}</tspan>
+          {label.sub && (
+            <tspan class="treemap-sub" dx="8">
+              {label.sub}
+            </tspan>
+          )}
+        </text>
+      );
+    }
+    const top = label.lines.length === 1 && rh < 40 ? ry + rh / 2 + 4.5 : ry + 21;
+    return (
+      <>
+        {label.lines.map((line, i) => (
+          <text key={i} x={rx + 9} y={top + i * 16} class="treemap-text treemap-title">
+            {line}
+          </text>
+        ))}
+        {label.sub && (
+          <text x={rx + 9} y={top + label.lines.length * 17} class="treemap-text treemap-sub">
+            {label.sub}
+          </text>
+        )}
+      </>
+    );
+  };
 
   const renderItem = (item: LaidOutItem) => {
     const { node, color, depth, rx, ry, rw, rh } = item;
@@ -247,16 +335,30 @@ export function TreemapChart({
       e.stopPropagation();
       onHover(node);
     };
+    const select = () => {
+      if (node.kind === "more") {
+        onHover(null);
+        const more: OpenedBoxes = {
+          source: nodes,
+          title: node.pathLabel,
+          color: depth === 0 ? opened?.color ?? null : color,
+          nodes: node.children ?? [],
+        };
+        setOpenedStack([...openedBoxes, more]);
+      } else if (node.drillable) {
+        onSelect(node as SelectableNode);
+      }
+    };
     const handleSelect = (e: Event) => {
       e.stopPropagation();
-      if (node.drillable) onSelect(node);
+      select();
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!node.drillable) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         e.stopPropagation();
-        onSelect(node);
+        select();
       }
     };
 
@@ -314,7 +416,8 @@ export function TreemapChart({
       );
     }
 
-    const leafCls = `treemap-leaf${exact ? " active" : ""}${dim && depth === 0 ? " treemap-dim" : dim ? " treemap-leaf-dim" : ""}`;
+    const isMore = node.kind === "more";
+    const leafCls = `treemap-leaf${isMore ? " treemap-more" : ""}${exact ? " active" : ""}${dim && depth === 0 ? " treemap-dim" : dim ? " treemap-leaf-dim" : ""}`;
     return (
       <g
         key={node.key}
@@ -338,38 +441,34 @@ export function TreemapChart({
           width={rw}
           height={rh}
           rx={item.leafRadius}
-          fill={color}
-          fill-opacity={item.fillOpacity}
+          fill={isMore ? `color-mix(in srgb, ${color} 26%, var(--wc-card))` : color}
+          fill-opacity={isMore ? 1 : item.fillOpacity}
           stroke="var(--wc-card)"
           stroke-width="1.25"
         />
-        {item.showFull && item.leafClip && (
-          <g clip-path={`url(#${item.leafClip})`}>
-            <text x={rx + 10} y={ry + 21} class="treemap-text treemap-title">
-              {item.displayLabel}
-            </text>
-            <text x={rx + 10} y={ry + 38} class="treemap-text treemap-sub">
-              {item.subLabel}
-            </text>
-          </g>
-        )}
-        {item.showCompact && item.leafClip && (
-          <g clip-path={`url(#${item.leafClip})`}>
-            <text x={rx + 8} y={ry + rh / 2 + 4} class="treemap-text treemap-compact">
-              {item.displayLabel}
-            </text>
-          </g>
+        {item.label && item.leafClip && (
+          <g clip-path={`url(#${item.leafClip})`}>{renderLabel(item, item.label)}</g>
         )}
       </g>
     );
   };
 
   return (
-    <div
-      ref={wrapRef}
-      class={immersive ? "treemap-wrap immersive" : "treemap-wrap"}
-      onMouseLeave={() => onHover(null)}
-    >
+    <div class={immersive ? "treemap immersive" : "treemap"} onMouseLeave={() => onHover(null)}>
+      {opened && (
+        <div class="treemap-opened">
+          <button
+            type="button"
+            class="btn btn-compact"
+            onClick={() => setOpenedStack(openedBoxes.slice(0, -1))}
+          >
+            <IconArrowLeft size={14} />
+            <span>Back</span>
+          </button>
+          <span class="treemap-opened-title">{opened.title}</span>
+        </div>
+      )}
+      <div ref={wrapRef} class="treemap-wrap">
       <svg
         viewBox={`0 0 ${W} ${H}`}
         class="treemap-svg"
@@ -383,10 +482,11 @@ export function TreemapChart({
             </clipPath>
           ))}
         </defs>
-        <g key={zoomKey ?? "root"} class="treemap-stage">
+        <g key={`${zoomKey ?? "root"}:${openedBoxes.length}`} class="treemap-stage">
           {items.map(renderItem)}
         </g>
       </svg>
+      </div>
     </div>
   );
 }
