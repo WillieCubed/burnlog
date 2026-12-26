@@ -15,20 +15,26 @@ use crate::rollups::QueryFilter;
 #[derive(Debug, Clone, Serialize)]
 pub struct RoiRow {
     pub repo_label: String,
+    pub is_git_repo: bool,
     pub sessions: usize,
     pub spend_usd: f64,
+    pub active_hours: f64,
     pub commits: usize,
     pub merged_prs: usize,
     pub net_loc: u64,
     pub cost_per_commit: Option<f64>,
     pub cost_per_100_loc: Option<f64>,
     pub cost_per_merged_pr: Option<f64>,
+    pub cost_per_hour: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RoiReport {
     pub repos_scanned: usize,
+    pub projects_total: usize,
     pub total_spend_usd: f64,
+    pub total_all_spend_usd: f64,
+    pub total_active_hours: f64,
     pub total_commits: usize,
     pub total_merged_prs: usize,
     pub rows: Vec<RoiRow>,
@@ -73,6 +79,13 @@ pub fn query_roi(
         {
             continue;
         }
+        let attr = resolver.resolve_session(s, &by_key);
+        let label = format!("{}/{}", attr.org, attr.repo);
+        let entry = repo_groups
+            .entry(label)
+            .or_insert_with(|| (Vec::new(), BTreeMap::new()));
+        entry.0.push(s);
+
         let Some(raw_cwd) = s.cwd_primary.as_deref() else {
             continue;
         };
@@ -86,24 +99,36 @@ pub fn query_roi(
             .or_insert_with(|| canonical_git_common_dir(repo_path))
             .clone()
             .unwrap_or_else(|| expanded.clone());
-        let attr = resolver.resolve_session(s, &by_key);
-        let label = format!("{}/{}", attr.org, attr.repo);
-        let entry = repo_groups
-            .entry(label)
-            .or_insert_with(|| (Vec::new(), BTreeMap::new()));
-        entry.0.push(s);
         entry
             .1
             .entry(common_dir)
             .or_insert_with(|| expanded.clone());
     }
 
+    let cached_prs = store.load_cached_pr_numbers().unwrap_or_default();
+    let fetched_prs = if with_prs {
+        let mut unique_roots: BTreeMap<String, ()> = BTreeMap::new();
+        for (_, common_dirs) in repo_groups.values() {
+            for repo_root in common_dirs.values() {
+                unique_roots.insert(repo_root.clone(), ());
+            }
+        }
+        let roots: Vec<String> = unique_roots.into_keys().collect();
+        fetch_merged_prs_parallel(&roots)
+    } else {
+        HashMap::new()
+    };
+
     let mut rows = Vec::new();
+    let mut repos_scanned = 0usize;
     let mut total_spend = 0.0f64;
+    let mut total_all_spend = 0.0f64;
+    let mut total_active_hours = 0.0f64;
     let mut total_commits = 0usize;
     let mut total_prs = 0usize;
 
     for (label, (s_list, common_dirs)) in &repo_groups {
+        let is_git_repo = !common_dirs.is_empty();
         let min_ts = s_list
             .iter()
             .map(|s| s.started_at_ms)
@@ -115,8 +140,18 @@ pub fn query_roi(
         let mut merged_outcomes = Vec::new();
         for repo_root in common_dirs.values() {
             let mut outcomes = scan_git_log(repo_root, min_ts, max_ts);
-            if with_prs {
-                enrich_with_merged_prs(repo_root, &mut outcomes);
+            let fetched_for_repo = fetched_prs.get(repo_root);
+            for o in &mut outcomes {
+                if let Some(fetched) = fetched_for_repo
+                    && let Some((num, merged)) = fetched.get(&o.commit_sha)
+                {
+                    o.pr_number = Some(*num);
+                    o.pr_merged_at_ms = *merged;
+                } else if o.pr_number.is_none()
+                    && let Some(num) = cached_prs.get(&o.commit_sha)
+                {
+                    o.pr_number = Some(*num);
+                }
             }
             for outcome in outcomes {
                 if seen_commits.insert(outcome.commit_sha.clone()) {
@@ -129,24 +164,32 @@ pub fn query_roi(
         }
 
         let spend: f64 = s_list.iter().map(|s| s.total_cost_usd).sum();
+        let active_ms: u64 = s_list.iter().map(|s| s.duration_active_ms).sum();
+        let active_hours = active_ms as f64 / 3_600_000.0;
         let commits = merged_outcomes.len();
         let net_loc: u64 = merged_outcomes
             .iter()
             .map(|o| o.insertions.saturating_add(o.deletions))
             .sum();
-        let merged_prs = merged_outcomes
-            .iter()
-            .filter(|o| o.pr_number.is_some())
-            .count();
+        let distinct_prs: HashSet<u64> =
+            merged_outcomes.iter().filter_map(|o| o.pr_number).collect();
+        let merged_prs = distinct_prs.len();
 
-        total_spend += spend;
-        total_commits += commits;
-        total_prs += merged_prs;
+        total_all_spend += spend;
+        total_active_hours += active_hours;
+        if is_git_repo {
+            repos_scanned += 1;
+            total_spend += spend;
+            total_commits += commits;
+            total_prs += merged_prs;
+        }
 
         rows.push(RoiRow {
             repo_label: label.clone(),
+            is_git_repo,
             sessions: s_list.len(),
             spend_usd: spend,
+            active_hours,
             commits,
             merged_prs,
             net_loc,
@@ -165,6 +208,11 @@ pub fn query_roi(
             } else {
                 None
             },
+            cost_per_hour: if active_hours > 0.0 {
+                Some(spend / active_hours)
+            } else {
+                None
+            },
         });
     }
 
@@ -175,8 +223,11 @@ pub fn query_roi(
     });
 
     Ok(RoiReport {
-        repos_scanned: rows.len(),
+        repos_scanned,
+        projects_total: rows.len(),
         total_spend_usd: total_spend,
+        total_all_spend_usd: total_all_spend,
+        total_active_hours,
         total_commits,
         total_merged_prs: total_prs,
         rows,
@@ -233,7 +284,7 @@ pub fn scan_git_log(repo_root: &str, since_ms: i64, until_ms: i64) -> Vec<GitOut
         "-C",
         repo_root,
         "log",
-        "--format=COMMIT\t%H\t%at",
+        "--format=COMMIT\t%H\t%at\t%s",
         "--numstat",
     ]);
     if since_ms > 0 {
@@ -253,6 +304,26 @@ pub fn scan_git_log(repo_root: &str, since_ms: i64, until_ms: i64) -> Vec<GitOut
     parse_git_numstat(repo_root, &String::from_utf8_lossy(&out.stdout))
 }
 
+/// Extract a GitHub PR number from standard merge or squash commit subjects.
+pub fn parse_pr_number_from_subject(subject: &str) -> Option<u64> {
+    let trimmed = subject.trim();
+    if let Some(rest) = trimmed.strip_prefix("Merge pull request #") {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() {
+            return digits.parse::<u64>().ok().filter(|&n| n > 0);
+        }
+    }
+    if let Some(without_close) = trimmed.strip_suffix(')')
+        && let Some(idx) = without_close.rfind("(#")
+    {
+        let digits = &without_close[idx + 2..];
+        if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+            return digits.parse::<u64>().ok().filter(|&n| n > 0);
+        }
+    }
+    None
+}
+
 fn parse_git_numstat(repo_root: &str, text: &str) -> Vec<GitOutcome> {
     let mut outcomes = Vec::new();
     let mut current: Option<GitOutcome> = None;
@@ -261,9 +332,11 @@ fn parse_git_numstat(repo_root: &str, text: &str) -> Vec<GitOutcome> {
             if let Some(c) = current.take() {
                 outcomes.push(c);
             }
-            let mut parts = rest.split('\t');
+            let mut parts = rest.splitn(3, '\t');
             if let (Some(sha), Some(at_str)) = (parts.next(), parts.next()) {
                 let ts_ms = at_str.parse::<i64>().unwrap_or(0) * 1000;
+                let subject = parts.next().unwrap_or("");
+                let pr_number = parse_pr_number_from_subject(subject);
                 current = Some(GitOutcome {
                     repo_root: repo_root.to_string(),
                     commit_sha: sha.to_string(),
@@ -271,7 +344,7 @@ fn parse_git_numstat(repo_root: &str, text: &str) -> Vec<GitOutcome> {
                     insertions: 0,
                     deletions: 0,
                     files_changed: 0,
-                    pr_number: None,
+                    pr_number,
                     pr_merged_at_ms: None,
                     ci_passed: None,
                 });
@@ -299,7 +372,8 @@ fn parse_git_numstat(repo_root: &str, text: &str) -> Vec<GitOutcome> {
     outcomes
 }
 
-fn enrich_with_merged_prs(repo_root: &str, outcomes: &mut [GitOutcome]) {
+fn fetch_merged_prs_for_repo(repo_root: &str) -> HashMap<String, (u64, Option<i64>)> {
+    let mut by_sha = HashMap::new();
     let Ok(out) = Command::new("gh")
         .args([
             "pr",
@@ -314,15 +388,14 @@ fn enrich_with_merged_prs(repo_root: &str, outcomes: &mut [GitOutcome]) {
         .current_dir(repo_root)
         .output()
     else {
-        return;
+        return by_sha;
     };
     if !out.status.success() {
-        return;
+        return by_sha;
     }
     let Ok(list) = serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout) else {
-        return;
+        return by_sha;
     };
-    let mut by_sha: HashMap<String, (u64, Option<i64>)> = HashMap::new();
     for pr in list {
         let Some(sha) = pr
             .get("mergeCommit")
@@ -341,12 +414,37 @@ fn enrich_with_merged_prs(repo_root: &str, outcomes: &mut [GitOutcome]) {
             .map(|d| d.timestamp_millis());
         by_sha.insert(sha.to_string(), (num, merged_ms));
     }
-    for o in outcomes {
-        if let Some((num, merged)) = by_sha.get(&o.commit_sha) {
-            o.pr_number = Some(*num);
-            o.pr_merged_at_ms = *merged;
-        }
+    by_sha
+}
+
+fn fetch_merged_prs_parallel(
+    repo_roots: &[String],
+) -> HashMap<String, HashMap<String, (u64, Option<i64>)>> {
+    if repo_roots.is_empty() {
+        return HashMap::new();
     }
+    let queue = std::sync::Mutex::new(repo_roots.to_vec());
+    let results = std::sync::Mutex::new(HashMap::new());
+    let workers = repo_roots.len().min(6);
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let next = queue.lock().ok().and_then(|mut q| q.pop());
+                    let Some(root) = next else {
+                        break;
+                    };
+                    let fetched = fetch_merged_prs_for_repo(&root);
+                    if !fetched.is_empty()
+                        && let Ok(mut map) = results.lock()
+                    {
+                        map.insert(root, fetched);
+                    }
+                }
+            });
+        }
+    });
+    results.into_inner().unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -489,5 +587,92 @@ mod tests {
         assert!((report.rows[0].spend_usd - 20.0).abs() < 1e-6);
         assert_eq!(report.rows[0].commits, 1);
         assert_eq!(report.total_commits, 1);
+    }
+
+    #[test]
+    fn parses_pr_numbers_from_merge_and_squash_subjects() {
+        assert_eq!(
+            parse_pr_number_from_subject("Merge pull request #42 from owner/branch"),
+            Some(42)
+        );
+        assert_eq!(
+            parse_pr_number_from_subject("feat(ui): Add table search (#108)"),
+            Some(108)
+        );
+        assert_eq!(
+            parse_pr_number_from_subject("fix: Regular commit without PR"),
+            None
+        );
+        assert_eq!(
+            parse_pr_number_from_subject("chore: Mention (#notanumber)"),
+            None
+        );
+        assert_eq!(parse_pr_number_from_subject("Merge pull request #0"), None);
+    }
+
+    #[test]
+    fn includes_non_git_projects_with_active_hours_without_counting_as_git_repo() {
+        use burnlog_core::config::{DiscoveryConfig, RepoEntry, UmbrellaConfig};
+        use burnlog_core::{ProjectsManifest, SessionRecord};
+
+        let dir = tempfile::tempdir().unwrap();
+        let non_git_dir = dir.path().join("notes");
+        std::fs::create_dir_all(&non_git_dir).unwrap();
+        let non_git_str = non_git_dir.to_string_lossy().to_string();
+
+        let manifest = ProjectsManifest {
+            orgs: BTreeMap::new(),
+            repos: vec![RepoEntry {
+                org: "org-a".into(),
+                product: "research".into(),
+                repo: "notes".into(),
+                remotes: vec![],
+                paths: vec![non_git_str.clone()],
+                names: vec![],
+            }],
+            umbrella: UmbrellaConfig::default(),
+            discovery: DiscoveryConfig::default(),
+            path_rules: vec![],
+        };
+        let resolver = ManifestResolver::new(manifest);
+        let mut store = IndexStore::open_in_memory().unwrap();
+        store
+            .upsert_parse_batch(&burnlog_core::ParseBatch {
+                cursor: None,
+                sessions: vec![SessionRecord {
+                    session_key: "dev:claude:n1".into(),
+                    device_id: "dev".into(),
+                    source: "claude".into(),
+                    native_id: "n1".into(),
+                    parent_session_key: None,
+                    title_redacted: None,
+                    cwd_primary: Some(non_git_str),
+                    org: None,
+                    project: None,
+                    repo: None,
+                    started_at_ms: 0,
+                    ended_at_ms: 0,
+                    duration_active_ms: 7_200_000,
+                    total_cost_usd: 30.0,
+                    is_local_model: false,
+                    raw_extra_json: None,
+                }],
+                turns: vec![],
+                tool_calls: vec![],
+                replace_sessions: vec![],
+            })
+            .unwrap();
+
+        let report = query_roi(&mut store, &resolver, &QueryFilter::default(), false).unwrap();
+        assert_eq!(report.repos_scanned, 0);
+        assert_eq!(report.projects_total, 1);
+        assert!((report.total_spend_usd - 0.0).abs() < 1e-6);
+        assert!((report.total_all_spend_usd - 30.0).abs() < 1e-6);
+        assert!((report.total_active_hours - 2.0).abs() < 1e-6);
+        assert_eq!(report.rows.len(), 1);
+        assert!(!report.rows[0].is_git_repo);
+        assert!((report.rows[0].active_hours - 2.0).abs() < 1e-6);
+        assert_eq!(report.rows[0].cost_per_hour, Some(15.0));
+        assert_eq!(report.rows[0].cost_per_commit, None);
     }
 }

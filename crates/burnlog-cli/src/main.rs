@@ -640,7 +640,7 @@ fn main() -> Result<()> {
                     println!(
                         "repo,sessions,spend_usd,commits,merged_prs,net_loc,cost_per_commit,cost_per_100_loc"
                     );
-                    for r in &rep.rows {
+                    for r in rep.rows.iter().filter(|r| r.is_git_repo) {
                         println!(
                             "{},{},{:.2},{},{},{},{},{}",
                             r.repo_label,
@@ -670,7 +670,7 @@ fn main() -> Result<()> {
                         "$/Commit",
                         "$/100 LOC",
                     ]);
-                    for r in rep.rows.iter().take(25) {
+                    for r in rep.rows.iter().filter(|r| r.is_git_repo).take(25) {
                         table.add_row(vec![
                             r.repo_label.clone(),
                             format!("${:.2}", r.spend_usd),
