@@ -1,5 +1,6 @@
 import { useId, useMemo } from "preact/hooks";
 import { fmtNum, fmtUsd } from "../api";
+import { useElementSize } from "../hooks/useElementSize";
 import { RichTooltip, splitScopedLabel } from "../ui";
 import {
   LabelBox,
@@ -30,15 +31,12 @@ export type RoiMetric = "commits" | "prs" | "hours" | "outcomes";
 
 const ISO_RATE_CANDIDATES = [0.05, 0.2, 1, 5, 20, 100, 500, 2000];
 
-const W = 1000;
 const H = 268;
 const padL = 56;
 const padR = 54;
 const padT = 26;
 const padB = 34;
-const plotW = W - padL - padR;
 const plotH = H - padT - padB;
-const labelBounds = { left: padL + 4, right: W - padR - 4, top: padT + 4, bottom: padT + plotH - 4 };
 
 function chooseIsoRates(rates: number[]): number[] {
   const valid = rates.filter((r) => Number.isFinite(r) && r > 0).sort((a, b) => a - b);
@@ -119,6 +117,14 @@ export function RoiScatterChart({
 }) {
   const clipId = `roi-plot-${sanitizeSvgId(useId())}`;
   const cfg = roiMetricConfig(metric);
+  const [plotRef, { w: W }] = useElementSize<HTMLDivElement>({ w: 1000, h: H }, { w: 240, h: 1 });
+  const plotW = W - padL - padR;
+  const labelBounds = {
+    left: padL + 4,
+    right: W - padR - 4,
+    top: padT + 4,
+    bottom: padT + plotH - 4,
+  };
 
   const { pts, omittedCount } = useMemo(() => {
     const positive = rows.filter((r) => r.spend_usd > 0 && cfg.xVal(r) > 0);
@@ -189,7 +195,7 @@ export function RoiScatterChart({
       }
     }
     return out;
-  }, [pts, metric, xAxis.minPow, xAxis.maxPow, yAxis.minPow, yAxis.maxPow]);
+  }, [pts, metric, W, xAxis.minPow, xAxis.maxPow, yAxis.minPow, yAxis.maxPow]);
 
   const isoRates = useMemo(
     () => (pts.length === 0 ? [] : chooseIsoRates(pts.map((p) => cfg.rateVal(p) ?? 0))),
@@ -228,141 +234,143 @@ export function RoiScatterChart({
         </span>
       </div>
       <p class="card-note">{note}</p>
-      <svg viewBox={`0 0 ${W} ${H}`} class="scatter-svg" role="img" aria-label={`${cfg.title} scatter plot`}>
-        <defs>
-          <clipPath id={clipId}>
-            <rect x={padL} y={padT} width={plotW} height={plotH} />
-          </clipPath>
-        </defs>
+      <div ref={plotRef}>
+        <svg viewBox={`0 0 ${W} ${H}`} class="scatter-svg" role="img" aria-label={`${cfg.title} scatter plot`}>
+          <defs>
+            <clipPath id={clipId}>
+              <rect x={padL} y={padT} width={plotW} height={plotH} />
+            </clipPath>
+          </defs>
 
-        {yAxis.ticks.map((t) => {
-          const y = yOf(t);
-          return (
-            <g key={`y-${t}`}>
-              <line
-                x1={padL}
-                x2={W - padR}
-                y1={y}
-                y2={y}
-                class={t === yAxis.ticks[0] ? "svg-grid baseline" : "svg-grid"}
-              />
-              <text x={padL - 8} y={y + 4} text-anchor="end" class="svg-axis">
-                {fmtCompactUsd(t)}
-              </text>
-            </g>
-          );
-        })}
-
-        {xAxis.ticks.map((t) => {
-          const x = xOf(t);
-          return (
-            <g key={`x-${t}`}>
-              <line x1={x} x2={x} y1={padT} y2={padT + plotH} class="svg-grid" />
-              <text x={x} y={padT + plotH + 16} text-anchor="middle" class="svg-axis">
-                {metric === "hours" && t < 1 ? t.toString() : fmtCompactCount(t)}
-              </text>
-            </g>
-          );
-        })}
-
-        <g clip-path={`url(#${clipId})`}>
-          {isoRates.map((rate) => {
-            const c1 = 10 ** xAxis.minPow;
-            const c2 = 10 ** xAxis.maxPow;
+          {yAxis.ticks.map((t) => {
+            const y = yOf(t);
             return (
-              <line
-                key={`iso-${rate}`}
-                x1={xOf(c1)}
-                y1={yOf(c1 * rate)}
-                x2={xOf(c2)}
-                y2={yOf(c2 * rate)}
-                class="scatter-iso"
-              />
+              <g key={`y-${t}`}>
+                <line
+                  x1={padL}
+                  x2={W - padR}
+                  y1={y}
+                  y2={y}
+                  class={t === yAxis.ticks[0] ? "svg-grid baseline" : "svg-grid"}
+                />
+                <text x={padL - 8} y={y + 4} text-anchor="end" class="svg-axis">
+                  {fmtCompactUsd(t)}
+                </text>
+              </g>
             );
           })}
-        </g>
 
-        {isoRates.map((rate) => {
-          const cRight = 10 ** xAxis.maxPow;
-          const sRight = cRight * rate;
-          const sTop = 10 ** yAxis.maxPow;
-          const hitTop = sRight > sTop;
-          // Keep iso-cost labels in the top/right outer gutters so they never collide with points.
-          const lx = hitTop ? xOf(sTop / rate) : W - padR + 6;
-          const ly = hitTop ? padT - 8 : yOf(sRight) + 4;
-          if (hitTop && (lx < padL + 12 || lx > W - padR - 12)) return null;
-          if (!hitTop && (ly < padT + 4 || ly > padT + plotH + 4)) return null;
-          return (
-            <text
-              key={`iso-lbl-${rate}`}
-              x={lx}
-              y={ly}
-              text-anchor={hitTop ? "middle" : "start"}
-              class="scatter-iso-label"
-            >
-              {fmtCompactUsd(rate)}
-              {cfg.isoSuffix}
-            </text>
-          );
-        })}
-
-        {pts.map((p) => {
-          const xv = cfg.xVal(p);
-          const rate = cfg.rateVal(p);
-          const cx = xOf(xv);
-          const cy = yOf(p.spend_usd);
-          const outlier =
-            rate !== null && medianRate !== null && medianRate > 0 && rate >= medianRate * 2;
-          const isActive = hoveredRepo === p.repo_label;
-          const isDim = hoveredRepo !== null && !isActive;
-          const r = isActive ? 8.5 : 6.2;
-          const short = p.repo_label.split("/").pop() ?? p.repo_label;
-          const placement =
-            placements.get(p.repo_label) ??
-            (isActive ? chooseLabelPlacement(cx, cy, short, labelBounds, [], [], false) : null);
-          return (
-            <g
-              key={p.repo_label}
-              class={isDim ? "scatter-pt dim" : "scatter-pt"}
-              tabIndex={0}
-              role="button"
-              aria-label={`${p.repo_label}: ${fmtUsd(p.spend_usd)}, ${metric === "hours" ? fmtNum(xv, 1) : fmtNum(xv)} ${cfg.xLabel.toLowerCase()}`}
-              onMouseEnter={() => onHover(p.repo_label)}
-              onFocus={() => onHover(p.repo_label)}
-              onClick={() => onSelect(p.repo_label)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onSelect(p.repo_label);
-                }
-              }}
-            >
-              <circle
-                cx={cx}
-                cy={cy}
-                r={r}
-                fill={outlier ? "var(--wc-chart-2)" : "var(--wc-chart-1)"}
-                stroke="var(--wc-card)"
-                stroke-width={isActive ? "2.5" : "1.5"}
-              />
-              {placement && (placements.has(p.repo_label) || isActive) && (
-                <text
-                  x={placement.x}
-                  y={placement.y}
-                  text-anchor={placement.anchor}
-                  class="scatter-label"
-                >
-                  {short}
+          {xAxis.ticks.map((t) => {
+            const x = xOf(t);
+            return (
+              <g key={`x-${t}`}>
+                <line x1={x} x2={x} y1={padT} y2={padT + plotH} class="svg-grid" />
+                <text x={x} y={padT + plotH + 16} text-anchor="middle" class="svg-axis">
+                  {metric === "hours" && t < 1 ? t.toString() : fmtCompactCount(t)}
                 </text>
-              )}
-            </g>
-          );
-        })}
+              </g>
+            );
+          })}
 
-        <text x={padL + plotW / 2} y={H - 4} text-anchor="middle" class="svg-axis-title">
-          {cfg.xLabel}
-        </text>
-      </svg>
+          <g clip-path={`url(#${clipId})`}>
+            {isoRates.map((rate) => {
+              const c1 = 10 ** xAxis.minPow;
+              const c2 = 10 ** xAxis.maxPow;
+              return (
+                <line
+                  key={`iso-${rate}`}
+                  x1={xOf(c1)}
+                  y1={yOf(c1 * rate)}
+                  x2={xOf(c2)}
+                  y2={yOf(c2 * rate)}
+                  class="scatter-iso"
+                />
+              );
+            })}
+          </g>
+
+          {isoRates.map((rate) => {
+            const cRight = 10 ** xAxis.maxPow;
+            const sRight = cRight * rate;
+            const sTop = 10 ** yAxis.maxPow;
+            const hitTop = sRight > sTop;
+            // Keep iso-cost labels in the top/right outer gutters so they never collide with points.
+            const lx = hitTop ? xOf(sTop / rate) : W - padR + 6;
+            const ly = hitTop ? padT - 8 : yOf(sRight) + 4;
+            if (hitTop && (lx < padL + 12 || lx > W - padR - 12)) return null;
+            if (!hitTop && (ly < padT + 4 || ly > padT + plotH + 4)) return null;
+            return (
+              <text
+                key={`iso-lbl-${rate}`}
+                x={lx}
+                y={ly}
+                text-anchor={hitTop ? "middle" : "start"}
+                class="scatter-iso-label"
+              >
+                {fmtCompactUsd(rate)}
+                {cfg.isoSuffix}
+              </text>
+            );
+          })}
+
+          {pts.map((p) => {
+            const xv = cfg.xVal(p);
+            const rate = cfg.rateVal(p);
+            const cx = xOf(xv);
+            const cy = yOf(p.spend_usd);
+            const outlier =
+              rate !== null && medianRate !== null && medianRate > 0 && rate >= medianRate * 2;
+            const isActive = hoveredRepo === p.repo_label;
+            const isDim = hoveredRepo !== null && !isActive;
+            const r = isActive ? 8.5 : 6.2;
+            const short = p.repo_label.split("/").pop() ?? p.repo_label;
+            const placement =
+              placements.get(p.repo_label) ??
+              (isActive ? chooseLabelPlacement(cx, cy, short, labelBounds, [], [], false) : null);
+            return (
+              <g
+                key={p.repo_label}
+                class={isDim ? "scatter-pt dim" : "scatter-pt"}
+                tabIndex={0}
+                role="button"
+                aria-label={`${p.repo_label}: ${fmtUsd(p.spend_usd)}, ${metric === "hours" ? fmtNum(xv, 1) : fmtNum(xv)} ${cfg.xLabel.toLowerCase()}`}
+                onMouseEnter={() => onHover(p.repo_label)}
+                onFocus={() => onHover(p.repo_label)}
+                onClick={() => onSelect(p.repo_label)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelect(p.repo_label);
+                  }
+                }}
+              >
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={r}
+                  fill={outlier ? "var(--wc-chart-2)" : "var(--wc-chart-1)"}
+                  stroke="var(--wc-card)"
+                  stroke-width={isActive ? "2.5" : "1.5"}
+                />
+                {placement && (placements.has(p.repo_label) || isActive) && (
+                  <text
+                    x={placement.x}
+                    y={placement.y}
+                    text-anchor={placement.anchor}
+                    class="scatter-label"
+                  >
+                    {short}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+
+          <text x={padL + plotW / 2} y={H - 4} text-anchor="middle" class="svg-axis-title">
+            {cfg.xLabel}
+          </text>
+        </svg>
+      </div>
     </div>
   );
 }
