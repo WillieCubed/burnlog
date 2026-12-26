@@ -16,6 +16,12 @@ function fmtSessionDate(ms: number): string {
   return fmtShortDate(`${y}-${m}-${day}`);
 }
 
+/** The line under a session's name. The product moves here once a title takes the first line. */
+function projectLabel(s: SessionRow, orgLabels: Map<string, string>): string {
+  const org = orgLabels.get(s.org) ?? formatSlugName(s.org);
+  return s.title && s.product !== s.org ? `${org} / ${formatSlugName(s.product)}` : org;
+}
+
 function SessionDistributionStrip({
   distribution,
   inCard,
@@ -266,10 +272,8 @@ export function SessionsView({
                 >
                   <td>
                     <span class="cell-stack">
-                      <span class="cell-primary">{formatSlugName(s.product)}</span>
-                      <span class="cell-secondary">
-                        {orgLabels.get(s.org) ?? formatSlugName(s.org)}
-                      </span>
+                      <span class="cell-primary">{s.title ?? formatSlugName(s.product)}</span>
+                      <span class="cell-secondary">{projectLabel(s, orgLabels)}</span>
                     </span>
                   </td>
                   <td>
@@ -358,12 +362,12 @@ export function SessionsView({
                   onClick={() => onSelect(s.session_key)}
                 >
                   <div class="session-item-top">
-                    <span class="session-item-title">{formatSlugName(s.product)}</span>
+                    <span class="session-item-title" title={s.title ?? undefined}>
+                      {s.title ?? formatSlugName(s.product)}
+                    </span>
                     <span class="session-item-cost">{fmtUsd(s.cost_usd)}</span>
                   </div>
-                  <div class="session-item-path">
-                    {orgLabels.get(s.org) ?? formatSlugName(s.org)}
-                  </div>
+                  <div class="session-item-path">{projectLabel(s, orgLabels)}</div>
                 </button>
                 <div class="session-item-meta">
                   <button

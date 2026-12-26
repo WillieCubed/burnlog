@@ -30,6 +30,12 @@ fn main() -> Result<()> {
             manifest,
             filter,
         } => commands::analytics::run_top(&cfg, limit, manifest.as_ref(), &filter),
+        Commands::Messages {
+            session,
+            limit,
+            no_refresh,
+            format,
+        } => commands::analytics::run_messages(&cfg, &session, limit, no_refresh, format),
         Commands::Hours {
             gap_minutes,
             filter,

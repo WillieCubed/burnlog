@@ -48,20 +48,20 @@ pub fn read_session_messages(
     local_device: &str,
     session_key: &str,
 ) -> Result<Option<Vec<UserMessage>>> {
-    let Some((device, source, native_id)) = store.session_identity(session_key)? else {
+    let Some(session) = store.session_identity(session_key)? else {
         return Ok(None);
     };
-    if device != local_device {
+    if session.device_id != local_device {
         return Ok(None);
     }
-    let parse_line = match source.as_str() {
+    let parse_line = match session.source.as_str() {
         "claude" => claude_message,
         "codex" => codex_message,
         "antigravity" => antigravity_message,
         _ => return Ok(None),
     };
-    let indexed = store.indexed_paths_containing(&source, &native_id)?;
-    let logs = message_logs(&source, &native_id, &indexed);
+    let indexed = store.indexed_paths_containing(&session.source, &session.native_id)?;
+    let logs = message_logs(&session.source, &session.native_id, &indexed);
     if logs.is_empty() {
         return Ok(None);
     }

@@ -101,6 +101,17 @@ pub(crate) enum Commands {
         #[command(flatten)]
         filter: FilterArgs,
     },
+    /// Spend in one session, split by the messages you sent
+    Messages {
+        /// Session key from `burnlog top`, or the agent's own session ID
+        session: String,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        no_refresh: bool,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
     /// Active wall-clock hours, session-hours, concurrency, and $/hr
     Hours {
         #[arg(long, default_value_t = 15)]

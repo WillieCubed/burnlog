@@ -108,6 +108,15 @@ pub struct TurnRecord {
     pub request_key: Option<String>,
 }
 
+/// What a session key stands for, plus the title the agent app saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionIdentity {
+    pub device_id: String,
+    pub source: String,
+    pub native_id: String,
+    pub title: Option<String>,
+}
+
 /// A message a person typed into a session. Read from the agent's log on demand, never stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserMessage {

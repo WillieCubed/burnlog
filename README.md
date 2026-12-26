@@ -53,7 +53,8 @@ Query commands accept shared filters `--since YYYY-MM-DD`, `--until YYYY-MM-DD`,
 - `burnlog daily|weekly|monthly|session [--plan <name>]` — token spend and session rollups, with optional flat-fee plan utilization.
 - `burnlog blocks` — 5-hour billing window rollups and burn-rate projections.
 - `burnlog report --level org|product|repo [--manifest <path>]` — attributed spend report with reconciliation delta.
-- `burnlog top [--limit 20] [--manifest <path>]` — top most expensive sessions with project attribution.
+- `burnlog top [--limit 20] [--manifest <path>]` — top most expensive sessions with their titles and project attribution.
+- `burnlog messages <session> [--limit 20]` — spend in one session split by the messages you sent. burnlog reads the text from the agent's log on this device each time and never stores it.
 - `burnlog hours [--gap-minutes 15]` — active wall-clock hours, session-hours, concurrency, and spend per hour.
 - `burnlog tools` — direct spend, error rate, duration, payload sizes, and CI waste by tool category.
 - `burnlog bloat [--limit 15]` — compaction-aware causal context-bloat attribution.
