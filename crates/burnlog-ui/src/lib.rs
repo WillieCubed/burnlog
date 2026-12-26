@@ -14,11 +14,11 @@ use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use burnlog_adapters::{AdapterContext, IndexStats, run_indexer};
+use burnlog_adapters::{AdapterContext, IndexStats, read_session_messages, run_indexer};
 use burnlog_analytics::{
-    AttributionReport, QueryFilter, SessionsQuery, query_audit, query_bloat, query_hours,
-    query_insights, query_outcomes, query_report, query_roi, query_rollup, query_sessions_page,
-    query_tools,
+    AttributionReport, QueryFilter, SessionsQuery, cost_by_message, query_audit, query_bloat,
+    query_hours, query_insights, query_outcomes, query_report, query_roi, query_rollup,
+    query_sessions_page, query_tools,
 };
 use burnlog_attribution::ManifestResolver;
 use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, ProjectsManifest, config_dir};
@@ -411,8 +411,18 @@ async fn api_session_detail(
         let store = open_ro(&state)?;
         let turns = store.list_turns_for_session(&id)?;
         let tool_calls = store.list_tool_calls_for_session(&id)?;
+        let title = store.session_identity(&id)?.and_then(|s| s.title);
+        // The turns come from the index, so a log that cannot be read must not hide them.
+        let message_costs = read_session_messages(&store, &state.cfg.device_id, &id)
+            .unwrap_or_else(|err| {
+                eprintln!("[warn] could not read messages for {id}: {err:#}");
+                None
+            })
+            .map(|messages| cost_by_message(&messages, &turns));
         Ok(serde_json::json!({
             "session_key": id,
+            "title": title,
+            "message_costs": message_costs,
             "turns": turns,
             "tool_calls": tool_calls,
         }))
@@ -914,6 +924,17 @@ paths = ["/workspace/acme/app-two"]
         let sessions_json = sessions.json();
         assert_eq!(sessions_json["total"], 2);
         assert_eq!(sessions_json["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(sessions_json["rows"][0]["title"], "alpha task");
+        let found = http_get(addr, "/api/v1/sessions?q=BETA").await.json();
+        assert_eq!(found["total"], 1);
+        assert_eq!(found["rows"][0]["title"], "beta task");
+
+        let detail = http_get(addr, "/api/v1/sessions/test-dev:claude:s1")
+            .await
+            .json();
+        assert_eq!(detail["title"], "alpha task");
+        assert_eq!(detail["turns"].as_array().unwrap().len(), 1);
+        assert!(detail["message_costs"].is_null());
 
         let tools = http_get(addr, "/api/v1/tools").await;
         assert_eq!(tools.status, 200);

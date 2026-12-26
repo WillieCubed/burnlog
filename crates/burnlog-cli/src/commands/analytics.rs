@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
+use burnlog_adapters::read_session_messages;
 use burnlog_analytics::{
-    query_audit, query_bloat, query_blocks, query_hours, query_report, query_roi, query_rollup,
-    query_statusline, query_tools, query_top,
+    cost_by_message, query_audit, query_bloat, query_blocks, query_hours, query_report, query_roi,
+    query_rollup, query_statusline, query_tools, query_top,
 };
 use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, now_ms};
 use burnlog_pricing::PricingResolver;
@@ -271,10 +272,10 @@ pub(crate) fn run_top(
     match filter.format {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rows)?),
         OutputFormat::Csv => {
-            println!("session_key,source,device,org,product,repo,cost_usd,active_sec");
+            println!("session_key,source,device,org,product,repo,cost_usd,active_sec,title");
             for r in &rows {
                 println!(
-                    "{},{},{},{},{},{},{:.4},{}",
+                    "{},{},{},{},{},{},{:.4},{},{}",
                     csv_escape(&r.session_key),
                     csv_escape(&r.source),
                     csv_escape(&r.device_id),
@@ -282,7 +283,8 @@ pub(crate) fn run_top(
                     csv_escape(&r.product),
                     csv_escape(&r.repo),
                     r.cost_usd,
-                    r.duration_active_ms / 1000
+                    r.duration_active_ms / 1000,
+                    csv_escape(r.title.as_deref().unwrap_or_default())
                 );
             }
         }
@@ -290,10 +292,18 @@ pub(crate) fn run_top(
             let mut table = Table::new();
             table.load_preset(UTF8_BORDERS_ONLY);
             table.set_content_arrangement(ContentArrangement::Dynamic);
-            table.set_header(vec!["Cost", "Source", "Org/Product", "Active", "Session"]);
+            table.set_header(vec![
+                "Cost",
+                "Title",
+                "Source",
+                "Org/Product",
+                "Active",
+                "Session",
+            ]);
             for r in &rows {
                 table.add_row(vec![
                     format!("${:.2}", r.cost_usd),
+                    r.title.clone().unwrap_or_default(),
                     r.source.clone(),
                     format!("{}/{}", r.org, r.product),
                     format!("{:.1}h", r.duration_active_ms as f64 / 3_600_000.0),
@@ -304,6 +314,88 @@ pub(crate) fn run_top(
         }
     }
     Ok(())
+}
+
+pub(crate) fn run_messages(
+    cfg: &BurnlogConfig,
+    session: &str,
+    limit: usize,
+    no_refresh: bool,
+    format: OutputFormat,
+) -> Result<()> {
+    let pricing = PricingResolver::load_default()?;
+    let store = open_and_maybe_refresh(cfg, &pricing, !no_refresh)?;
+    let keys = store.session_keys_for_id(session)?;
+    let key = match keys.as_slice() {
+        [key] => key,
+        [] => bail!("no session matches {session}. `burnlog top` lists session keys."),
+        _ => bail!(
+            "{session} matches more than one session. Use one of these keys:\n{}",
+            keys.join("\n")
+        ),
+    };
+    let Some(messages) = read_session_messages(&store, &cfg.device_id, key)? else {
+        bail!(
+            "burnlog cannot read the messages in {key}. It reads them from Claude, Codex and \
+             Antigravity logs that are still on this device."
+        );
+    };
+    let mut costs = cost_by_message(&messages, &store.list_turns_for_session(key)?);
+    let total = costs.messages.len();
+    costs
+        .messages
+        .sort_by(|a, b| b.cost_usd.total_cmp(&a.cost_usd));
+    costs.messages.truncate(limit);
+
+    match format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&costs)?),
+        OutputFormat::Csv => {
+            println!("sent_at_ms,cost_usd,turns,message");
+            for m in &costs.messages {
+                println!(
+                    "{},{:.4},{},{}",
+                    m.timestamp_ms,
+                    m.cost_usd,
+                    m.turns,
+                    csv_escape(&m.text)
+                );
+            }
+        }
+        OutputFormat::Table if total == 0 => {
+            println!("You sent no messages in this session. An agent may have started it.");
+        }
+        OutputFormat::Table => {
+            let mut table = Table::new();
+            table.load_preset(UTF8_BORDERS_ONLY);
+            table.set_content_arrangement(ContentArrangement::Dynamic);
+            table.set_header(vec!["Cost", "Turns", "Message"]);
+            for m in &costs.messages {
+                table.add_row(vec![
+                    format!("${:.2}", m.cost_usd),
+                    m.turns.to_string(),
+                    one_line(&m.text, 160),
+                ]);
+            }
+            println!("{table}");
+            println!("{} of {total} messages", costs.messages.len());
+            if costs.turns_before_first > 0 {
+                println!(
+                    "${:.2} was spent before the first message",
+                    costs.cost_before_first_usd
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Collapse a message to one line of at most `max` characters for a table cell.
+fn one_line(text: &str, max: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
 }
 
 pub(crate) fn run_hours(cfg: &BurnlogConfig, gap_minutes: i64, filter: &FilterArgs) -> Result<()> {

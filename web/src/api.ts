@@ -66,6 +66,7 @@ export interface ProjectsResp {
 
 export interface SessionRow {
   session_key: string;
+  title: string | null;
   source: string;
   device_id: string;
   org: string;
@@ -85,8 +86,23 @@ export interface SessionsPageResp {
   rows: SessionRow[];
 }
 
+export interface MessageCosts {
+  messages: {
+    text: string;
+    timestamp_ms: number;
+    last_turn_ms: number;
+    turns: number;
+    cost_usd: number;
+  }[];
+  turns_before_first: number;
+  cost_before_first_usd: number;
+}
+
 export interface SessionDetailResp {
   session_key: string;
+  title: string | null;
+  /** Null when the agent's log is not on this device or burnlog cannot read its messages. */
+  message_costs: MessageCosts | null;
   turns: {
     turn_id: string;
     model: string;

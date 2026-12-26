@@ -3,10 +3,11 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::model::{
-    FileCursor, OutcomeRecord, SessionRecord, SyncPeer, TokenCounts, ToolCallRecord, TurnRecord,
+    FileCursor, OutcomeRecord, SessionIdentity, SessionRecord, SyncPeer, TokenCounts,
+    ToolCallRecord, TurnRecord,
 };
 
 use super::IndexStore;
@@ -187,16 +188,35 @@ impl IndexStore {
         Ok(rows)
     }
 
-    /// Look up the `(device_id, source, native_id)` that a session key stands for.
-    pub fn session_identity(&self, session_key: &str) -> Result<Option<(String, String, String)>> {
+    /// Look up the device, agent, native ID and title behind a session key.
+    pub fn session_identity(&self, session_key: &str) -> Result<Option<SessionIdentity>> {
+        self.conn
+            .query_row(
+                "SELECT device_id, source, native_id, title_redacted
+                 FROM sessions WHERE session_key = ?1",
+                params![session_key],
+                |row| {
+                    Ok(SessionIdentity {
+                        device_id: row.get(0)?,
+                        source: row.get(1)?,
+                        native_id: row.get(2)?,
+                        title: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// List session keys that equal `id` or whose agent-native ID does.
+    pub fn session_keys_for_id(&self, id: &str) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT device_id, source, native_id FROM sessions WHERE session_key = ?1",
+            "SELECT session_key FROM sessions
+             WHERE session_key = ?1 OR native_id = ?1 ORDER BY session_key",
         )?;
-        let mut rows = stmt.query(params![session_key])?;
-        match rows.next()? {
-            Some(row) => Ok(Some((row.get(0)?, row.get(1)?, row.get(2)?))),
-            None => Ok(None),
-        }
+        let rows = stmt.query_map(params![id], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
     /// List indexed log paths of `source` whose path contains `needle`.

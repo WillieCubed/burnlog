@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { SessionDetailResp, SessionRow, fmtBytes, fmtMs, fmtNum, fmtTok, fmtUsd } from "../api";
 import { ContextSawtoothChart, SawtoothEntry } from "../charts";
 import { IconChevronRight, IconMaximize, IconX } from "../icons";
+import { MessageCostsCard } from "./MessageCostsCard";
 import { RichTooltip, formatAgent, formatCategory, formatSlugName, shortSessionId } from "../ui";
 
 type DrawerMode = "timeline" | "peak" | "first";
@@ -135,9 +136,10 @@ export function SessionDetailPane({
         <div class="detail-header">
           <div class="detail-header-main">
             <h2 class="panel-title">
-              {sessionRow ? formatSlugName(sessionRow.product) : "Session"}
+              {detail.title ?? (sessionRow ? formatSlugName(sessionRow.product) : "Session")}
             </h2>
             <div class="session-meta-row">
+              {sessionRow && detail.title && <span>{formatSlugName(sessionRow.product)}</span>}
               {sessionRow && (
                 <span>{orgLabels.get(sessionRow.org) ?? formatSlugName(sessionRow.org)}</span>
               )}
@@ -191,6 +193,10 @@ export function SessionDetailPane({
           </div>
         </div>
       </div>
+
+      {detail.message_costs && detail.message_costs.messages.length > 0 && (
+        <MessageCostsCard key={detail.session_key} costs={detail.message_costs} />
+      )}
 
       <ContextSawtoothChart
         entries={sawtoothEntries}
