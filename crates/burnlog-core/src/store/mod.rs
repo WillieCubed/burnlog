@@ -5,6 +5,8 @@ mod schema;
 mod write;
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -92,6 +94,19 @@ impl IndexStore {
     fn init_conn(conn: Connection) -> Result<Self> {
         schema::init_schema(&conn)?;
         Ok(Self { conn })
+    }
+
+    /// Make every query on this store fail with `SQLITE_INTERRUPT` once `cancelled` is set.
+    ///
+    /// SQLite's own interrupt only stops statements that are already running. A report runs several
+    /// in a row, so the flag has to stop the later ones as well.
+    pub fn stop_when(&self, cancelled: Arc<AtomicBool>) {
+        // About a millisecond of SQLite work between checks.
+        const OPS_BETWEEN_CHECKS: i32 = 10_000;
+        self.conn.progress_handler(
+            OPS_BETWEEN_CHECKS,
+            Some(move || cancelled.load(Ordering::Relaxed)),
+        );
     }
 
     /// Access the underlying `rusqlite::Connection` for analytical queries.

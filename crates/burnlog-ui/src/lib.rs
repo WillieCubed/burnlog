@@ -1,9 +1,11 @@
 //! Embedded local web UI served over axum bound strictly to 127.0.0.1.
 
+mod in_flight;
 mod response_cache;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
@@ -26,6 +28,7 @@ use burnlog_pricing::PricingResolver;
 use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
 
+use crate::in_flight::{InFlight, run_cancellable};
 use crate::response_cache::{CacheKey, InputStamps, ResponseCache};
 
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
@@ -47,6 +50,7 @@ pub struct AppState {
     resolver_cache: Arc<RwLock<Option<CachedResolver>>>,
     pricing_cache: Arc<RwLock<Option<Arc<PricingResolver>>>>,
     response_cache: Arc<ResponseCache>,
+    in_flight: Arc<InFlight>,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -58,6 +62,7 @@ impl AppState {
             resolver_cache: Arc::new(RwLock::new(None)),
             pricing_cache: Arc::new(RwLock::new(None)),
             response_cache: Arc::new(ResponseCache::default()),
+            in_flight: Arc::new(InFlight::default()),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -261,11 +266,26 @@ fn err_resp(e: anyhow::Error) -> Response {
         .into_response()
 }
 
-fn open_ro(state: &AppState) -> Result<IndexStore> {
-    if state.cfg.index_path.is_file() {
-        IndexStore::open_readonly(&state.cfg.index_path)
+/// Open the index for one request, whose queries stop once `cancelled` is set.
+fn open_ro(state: &AppState, cancelled: &Arc<AtomicBool>) -> Result<IndexStore> {
+    let store = if state.cfg.index_path.is_file() {
+        IndexStore::open_readonly(&state.cfg.index_path)?
     } else {
-        IndexStore::open_in_memory()
+        IndexStore::open_in_memory()?
+    };
+    store.stop_when(Arc::clone(cancelled));
+    Ok(store)
+}
+
+/// Answer a request that cannot be cached. The work stops if the browser disconnects.
+async fn uncached_json<T, F>(compute: F) -> Response
+where
+    T: Serialize + Send + 'static,
+    F: FnOnce(&Arc<AtomicBool>) -> Result<T> + Send + 'static,
+{
+    match run_cancellable(compute).await {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => err_resp(e),
     }
 }
 
@@ -282,32 +302,40 @@ async fn cached_json<T, F>(
 ) -> Response
 where
     T: Serialize,
-    F: FnOnce(&AppState, &ApiFilter) -> Result<T> + Send + 'static,
+    F: FnOnce(&AppState, &ApiFilter, &Arc<AtomicBool>) -> Result<T> + Send + 'static,
 {
-    match tokio::task::spawn_blocking(move || -> Result<Bytes> {
-        let generation = state.response_cache.generation();
-        // Stamp the files before querying. A write that lands mid-query then leaves the response
-        // under a stamp that no later request can match.
-        let key = CacheKey {
-            route,
-            inputs: InputStamps::read(
-                &state.cfg.index_path,
-                state.effective_manifest_path().as_deref(),
-            ),
-            filter,
-        };
-        if let Some(body) = state.response_cache.get(&key) {
-            return Ok(body);
-        }
-        let body = Bytes::from(serde_json::to_vec(&compute(&state, &key.filter)?)?);
-        state.response_cache.insert(key, body.clone(), generation);
-        Ok(body)
-    })
-    .await
-    {
-        Ok(Ok(body)) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
+    let generation = state.response_cache.generation();
+    // Stamp the files before querying. A write that lands mid-query then leaves the response under
+    // a stamp that no later request can match.
+    let key = CacheKey {
+        route,
+        inputs: InputStamps::read(
+            &state.cfg.index_path,
+            state.effective_manifest_path().as_deref(),
+        ),
+        filter,
+    };
+    let in_flight = Arc::clone(&state.in_flight);
+    let result = in_flight
+        .run((key.clone(), generation), move |cancelled| {
+            // A computation for this key may have finished since the request arrived.
+            if let Some(body) = state.response_cache.get(&key) {
+                return Ok(body);
+            }
+            let value = compute(&state, &key.filter, cancelled)?;
+            let body = Bytes::from(serde_json::to_vec(&value)?);
+            // A query may treat an interrupted statement as missing data, so nothing computed
+            // after a cancellation can be trusted.
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(anyhow!("request cancelled"));
+            }
+            state.response_cache.insert(key, body.clone(), generation);
+            Ok(body)
+        })
+        .await;
+    match result {
+        Ok(body) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
+        Err(e) => err_resp(e),
     }
 }
 
@@ -324,8 +352,8 @@ fn refresh_stats_json(stats: &IndexStats) -> serde_json::Value {
 }
 
 async fn api_summary(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    cached_json(state, "summary", q, |state, q| {
-        let store = open_ro(state)?;
+    cached_json(state, "summary", q, |state, q, cancelled| {
+        let store = open_ro(state, cancelled)?;
         let f = q.to_query();
         let rollup = query_rollup(&store, "daily", &f, None, None)?;
         let hours = query_hours(&store, &f, 15)?;
@@ -346,8 +374,8 @@ async fn api_timeseries(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ApiFilter>,
 ) -> Response {
-    cached_json(state, "timeseries", q, |state, q| {
-        let store = open_ro(state)?;
+    cached_json(state, "timeseries", q, |state, q, cancelled| {
+        let store = open_ro(state, cancelled)?;
         let rollup = query_rollup(&store, "daily", &q.to_query(), None, None)?;
         Ok(rollup)
     })
@@ -355,8 +383,8 @@ async fn api_timeseries(
 }
 
 async fn api_projects(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    cached_json(state, "projects", q, |state, q| {
-        let store = open_ro(state)?;
+    cached_json(state, "projects", q, |state, q, cancelled| {
+        let store = open_ro(state, cancelled)?;
         let resolver = state.get_resolver()?;
         let level = q.level.as_deref().unwrap_or("org");
         query_report(&store, &resolver, level, &q.to_query())
@@ -368,8 +396,8 @@ async fn api_projects_tree(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ApiFilter>,
 ) -> Response {
-    cached_json(state, "projects/tree", q, |state, q| {
-        let store = open_ro(state)?;
+    cached_json(state, "projects/tree", q, |state, q, cancelled| {
+        let store = open_ro(state, cancelled)?;
         let resolver = state.get_resolver()?;
         let filter = q.to_query();
         Ok(ProjectsTree {
@@ -382,8 +410,8 @@ async fn api_projects_tree(
 }
 
 async fn api_sessions(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let store = open_ro(&state)?;
+    uncached_json(move |cancelled| {
+        let store = open_ro(&state, cancelled)?;
         let resolver = state.get_resolver()?;
         let params = SessionsQuery {
             org: q.org.clone(),
@@ -396,19 +424,14 @@ async fn api_sessions(State(state): State<Arc<AppState>>, Query(q): Query<ApiFil
         query_sessions_page(&store, &resolver, &q.to_query(), &params)
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 async fn api_session_detail(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let store = open_ro(&state)?;
+    uncached_json(move |cancelled| {
+        let store = open_ro(&state, cancelled)?;
         let turns = store.list_turns_for_session(&id)?;
         let tool_calls = store.list_tool_calls_for_session(&id)?;
         let title = store.session_identity(&id)?.and_then(|s| s.title);
@@ -428,24 +451,19 @@ async fn api_session_detail(
         }))
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 async fn api_tools(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    cached_json(state, "tools", q, |state, q| {
-        let store = open_ro(state)?;
+    cached_json(state, "tools", q, |state, q, cancelled| {
+        let store = open_ro(state, cancelled)?;
         query_tools(&store, &q.to_query())
     })
     .await
 }
 
 async fn api_bloat(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    cached_json(state, "bloat", q, |state, q| {
-        let store = open_ro(state)?;
+    cached_json(state, "bloat", q, |state, q, cancelled| {
+        let store = open_ro(state, cancelled)?;
         let pricing = state.get_pricing()?;
         query_bloat(&store, &pricing, &q.to_query(), q.limit.unwrap_or(20))
     })
@@ -453,12 +471,13 @@ async fn api_bloat(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter
 }
 
 async fn api_roi(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+    uncached_json(move |cancelled| {
         let mut store = if state.cfg.index_path.is_file() {
             IndexStore::open(&state.cfg.index_path)?
         } else {
             IndexStore::open_in_memory()?
         };
+        store.stop_when(Arc::clone(cancelled));
         let resolver = state.get_resolver()?;
         query_roi(
             &mut store,
@@ -468,16 +487,11 @@ async fn api_roi(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>)
         )
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 async fn api_insights(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    cached_json(state, "insights", q, |state, q| {
-        let store = open_ro(state)?;
+    cached_json(state, "insights", q, |state, q, cancelled| {
+        let store = open_ro(state, cancelled)?;
         let pricing = state.get_pricing()?;
         query_insights(&store, &pricing, &q.to_query())
     })
@@ -485,8 +499,8 @@ async fn api_insights(State(state): State<Arc<AppState>>, Query(q): Query<ApiFil
 }
 
 async fn api_outcomes(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    cached_json(state, "outcomes", q, |state, q| {
-        let store = open_ro(state)?;
+    cached_json(state, "outcomes", q, |state, q, cancelled| {
+        let store = open_ro(state, cancelled)?;
         let resolver = state.get_resolver()?;
         query_outcomes(&store, &resolver, &q.to_query())
     })
@@ -494,29 +508,24 @@ async fn api_outcomes(State(state): State<Arc<AppState>>, Query(q): Query<ApiFil
 }
 
 async fn api_hours(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
-    cached_json(state, "hours", q, |state, q| {
-        let store = open_ro(state)?;
+    cached_json(state, "hours", q, |state, q, cancelled| {
+        let store = open_ro(state, cancelled)?;
         query_hours(&store, &q.to_query(), 15)
     })
     .await
 }
 
 async fn api_audit(State(state): State<Arc<AppState>>) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let store = open_ro(&state)?;
+    uncached_json(move |cancelled| {
+        let store = open_ro(&state, cancelled)?;
         query_audit(&store, &DiscoveryRoots::from_env())
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 async fn api_devices(State(state): State<Arc<AppState>>) -> Response {
-    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let store = open_ro(&state)?;
+    uncached_json(move |cancelled| {
+        let store = open_ro(&state, cancelled)?;
         let peers = store.list_sync_peers()?;
         Ok(serde_json::json!({
             "local_device": state.cfg.device_id,
@@ -524,11 +533,6 @@ async fn api_devices(State(state): State<Arc<AppState>>) -> Response {
         }))
     })
     .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(e)) => err_resp(e),
-        Err(e) => err_resp(e.into()),
-    }
 }
 
 fn refresh_index(state: &AppState) -> Result<IndexStats> {
@@ -1206,7 +1210,7 @@ paths = ["/workspace/acme/app-one"]
         filter: ApiFilter,
     ) -> u64 {
         let computed = Arc::clone(computed);
-        let resp = cached_json(Arc::clone(state), "test", filter, move |_, _| {
+        let resp = cached_json(Arc::clone(state), "test", filter, move |_, _, _| {
             Ok(computed.fetch_add(1, Ordering::SeqCst) + 1)
         })
         .await;
@@ -1287,11 +1291,126 @@ paths = ["/workspace/acme/app-one"]
             Arc::clone(&state),
             "test",
             ApiFilter::default(),
-            |_, _| -> Result<u64> { Err(anyhow!("query failed")) },
+            |_, _, _| -> Result<u64> { Err(anyhow!("query failed")) },
         )
         .await;
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(state.response_cache.len(), 0);
+    }
+
+    /// Count rows without end, so the test finishes only if something stops the query.
+    fn endless_query(store: &IndexStore) -> Result<i64> {
+        Ok(store.conn().query_row(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    async fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting until {what}");
+    }
+
+    #[tokio::test]
+    async fn identical_requests_share_one_query_that_stops_when_the_last_browser_leaves() {
+        let dir = TestDir::new("burnlog-ui-abandoned");
+        let state = Arc::new(seed_test_state(&dir, None));
+        let started = Arc::new(AtomicU64::new(0));
+        let stopped = Arc::new(AtomicU64::new(0));
+        let app = Router::new()
+            .route(
+                "/slow",
+                get({
+                    let (started, stopped) = (Arc::clone(&started), Arc::clone(&stopped));
+                    move |State(state): State<Arc<AppState>>| {
+                        let (started, stopped) = (Arc::clone(&started), Arc::clone(&stopped));
+                        cached_json(
+                            state,
+                            "slow",
+                            ApiFilter::default(),
+                            move |state, _, cancelled| {
+                                let store = open_ro(state, cancelled)?;
+                                started.fetch_add(1, Ordering::SeqCst);
+                                let result = endless_query(&store);
+                                stopped.fetch_add(1, Ordering::SeqCst);
+                                result
+                            },
+                        )
+                    }
+                }),
+            )
+            .with_state(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let open = || async {
+            use tokio::io::AsyncWriteExt;
+            let mut browser = tokio::net::TcpStream::connect(addr).await.unwrap();
+            browser
+                .write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            browser
+        };
+        let first = open().await;
+        wait_until("the query starts", || started.load(Ordering::SeqCst) == 1).await;
+        let second = open().await;
+        wait_until("the second browser joins", || {
+            state.in_flight.waiters() == 2
+        })
+        .await;
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+
+        drop(first);
+        wait_until("the first browser leaves", || {
+            state.in_flight.waiters() == 1
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(stopped.load(Ordering::SeqCst), 0);
+
+        drop(second);
+        wait_until("the query stops", || stopped.load(Ordering::SeqCst) == 1).await;
+        assert_eq!(state.response_cache.len(), 0);
+
+        let third = open().await;
+        wait_until("a later request starts again", || {
+            started.load(Ordering::SeqCst) == 2
+        })
+        .await;
+        drop(third);
+        wait_until("the later query stops", || {
+            stopped.load(Ordering::SeqCst) == 2
+        })
+        .await;
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_uncached_request_stops_its_query() {
+        let dir = TestDir::new("burnlog-ui-abandoned-uncached");
+        let state = Arc::new(seed_test_state(&dir, None));
+        let stopped = Arc::new(AtomicU64::new(0));
+        let request = tokio::spawn({
+            let stopped = Arc::clone(&stopped);
+            uncached_json(move |cancelled| {
+                let store = open_ro(&state, cancelled)?;
+                let result = endless_query(&store);
+                stopped.fetch_add(1, Ordering::SeqCst);
+                result
+            })
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(stopped.load(Ordering::SeqCst), 0);
+        request.abort();
+        wait_until("the query stops", || stopped.load(Ordering::SeqCst) == 1).await;
     }
 
     #[test]
