@@ -1,6 +1,6 @@
 //! Outcome-normalized spend joined with local `git log` commits and optional `gh` merged PRs.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -9,8 +9,10 @@ use burnlog_core::{IndexStore, SessionRecord, expand_home, local_home};
 use serde::Serialize;
 
 use crate::filter::QueryFilter;
-use crate::git::{canonical_git_common_dir, fetch_merged_prs_parallel};
+use crate::git::{canonical_git_common_dir, fetch_merged_prs_parallel, scan_git_logs_parallel};
 pub use crate::git::{parse_pr_number_from_subject, scan_git_log};
+use crate::rollups::filtered_session_costs_by_model;
+use crate::shared::filtered_deduped_sessions;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RoiRow {
@@ -47,9 +49,19 @@ pub fn query_roi(
     filter: &QueryFilter,
     with_prs: bool,
 ) -> Result<RoiReport> {
-    let sessions = store.list_sessions(filter.device.as_deref())?;
+    let mut sessions = filtered_deduped_sessions(store, filter)?;
+    let allowed_sessions: HashSet<String> =
+        sessions.iter().map(|s| s.session_key.clone()).collect();
+    if let Some(model_costs) = filtered_session_costs_by_model(store, filter, &allowed_sessions)? {
+        sessions.retain_mut(|s| {
+            let Some(&cost) = model_costs.get(&s.session_key) else {
+                return false;
+            };
+            s.total_cost_usd = cost;
+            true
+        });
+    }
     let (since_ms, until_ms) = filter.bounds_ms();
-    let has_bounds = since_ms.is_some() || until_ms.is_some();
     let home = local_home();
     let by_key: HashMap<String, &SessionRecord> = sessions
         .iter()
@@ -61,24 +73,6 @@ pub fn query_roi(
     let mut repo_groups: BTreeMap<String, (Vec<&SessionRecord>, BTreeMap<String, String>)> =
         BTreeMap::new();
     for s in &sessions {
-        if let Some(sf) = filter.source.as_deref()
-            && s.source != sf
-        {
-            continue;
-        }
-        if has_bounds && s.started_at_ms <= 0 && !filter.include_undated {
-            continue;
-        }
-        if let Some(since) = since_ms
-            && s.ended_at_ms < since
-        {
-            continue;
-        }
-        if let Some(until) = until_ms
-            && s.started_at_ms > until
-        {
-            continue;
-        }
         let attr = resolver.resolve_session(s, &by_key);
         let label = format!("{}/{}", attr.org, attr.repo);
         let entry = repo_groups
@@ -105,15 +99,24 @@ pub fn query_roi(
             .or_insert_with(|| expanded.clone());
     }
 
+    // Compute clamped `[scan_since, scan_until]` per repo group and scan unique git jobs in parallel.
+    let mut group_bounds: HashMap<String, (i64, i64)> = HashMap::new();
+    let mut unique_scan_jobs: BTreeSet<(String, i64, i64)> = BTreeSet::new();
+    let mut unique_roots: BTreeSet<String> = BTreeSet::new();
+    for (label, (s_list, common_dirs)) in &repo_groups {
+        let (scan_since, scan_until) = clamp_scan_bounds(s_list, since_ms, until_ms);
+        group_bounds.insert(label.clone(), (scan_since, scan_until));
+        for repo_root in common_dirs.values() {
+            unique_scan_jobs.insert((repo_root.clone(), scan_since, scan_until));
+            unique_roots.insert(repo_root.clone());
+        }
+    }
+    let scan_jobs: Vec<(String, i64, i64)> = unique_scan_jobs.into_iter().collect();
+    let scanned_logs = scan_git_logs_parallel(&scan_jobs);
+
     let cached_prs = store.load_cached_pr_numbers().unwrap_or_default();
     let fetched_prs = if with_prs {
-        let mut unique_roots: BTreeMap<String, ()> = BTreeMap::new();
-        for (_, common_dirs) in repo_groups.values() {
-            for repo_root in common_dirs.values() {
-                unique_roots.insert(repo_root.clone(), ());
-            }
-        }
-        let roots: Vec<String> = unique_roots.into_keys().collect();
+        let roots: Vec<String> = unique_roots.into_iter().collect();
         fetch_merged_prs_parallel(&roots)
     } else {
         HashMap::new()
@@ -129,17 +132,14 @@ pub fn query_roi(
 
     for (label, (s_list, common_dirs)) in &repo_groups {
         let is_git_repo = !common_dirs.is_empty();
-        let min_ts = s_list
-            .iter()
-            .map(|s| s.started_at_ms)
-            .filter(|t| *t > 0)
-            .min()
-            .unwrap_or(0);
-        let max_ts = s_list.iter().map(|s| s.ended_at_ms).max().unwrap_or(0);
+        let (scan_since, scan_until) = group_bounds[label];
         let mut seen_commits = HashSet::new();
         let mut merged_outcomes = Vec::new();
         for repo_root in common_dirs.values() {
-            let mut outcomes = scan_git_log(repo_root, min_ts, max_ts);
+            let mut outcomes = scanned_logs
+                .get(&(repo_root.clone(), scan_since, scan_until))
+                .cloned()
+                .unwrap_or_default();
             let fetched_for_repo = fetched_prs.get(repo_root);
             for o in &mut outcomes {
                 if let Some(fetched) = fetched_for_repo
@@ -232,6 +232,40 @@ pub fn query_roi(
         total_merged_prs: total_prs,
         rows,
     })
+}
+
+fn clamp_scan_bounds(
+    sessions: &[&SessionRecord],
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+) -> (i64, i64) {
+    let raw_min = sessions
+        .iter()
+        .map(|s| s.started_at_ms)
+        .filter(|t| *t > 0)
+        .min()
+        .unwrap_or(0);
+    let raw_max = sessions
+        .iter()
+        .map(|s| s.ended_at_ms.max(s.started_at_ms))
+        .filter(|t| *t > 0)
+        .max()
+        .unwrap_or(0);
+    let scan_since = match (raw_min, since_ms) {
+        (0, Some(lo)) => lo,
+        (r, Some(lo)) => r.max(lo),
+        (r, None) => r,
+    };
+    let scan_until = match (raw_max, until_ms) {
+        (0, Some(hi)) => hi,
+        (r, Some(hi)) => r.min(hi),
+        (r, None) => r,
+    };
+    if scan_since > 0 && scan_until > 0 && scan_since > scan_until {
+        (scan_until, scan_until)
+    } else {
+        (scan_since, scan_until)
+    }
 }
 
 #[cfg(test)]
@@ -411,5 +445,96 @@ mod tests {
         assert!((report.rows[0].active_hours - 2.0).abs() < 1e-6);
         assert_eq!(report.rows[0].cost_per_hour, Some(15.0));
         assert_eq!(report.rows[0].cost_per_commit, None);
+    }
+
+    #[test]
+    fn keeps_zero_end_sessions_in_bounds_and_clamps_git_scan_window() {
+        use burnlog_core::config::{DiscoveryConfig, RepoEntry, UmbrellaConfig};
+        use burnlog_core::{ProjectsManifest, SessionRecord};
+        use chrono::TimeZone;
+
+        let ts = |y: i32, m: u32, d: u32| -> i64 {
+            chrono::Utc
+                .with_ymd_and_hms(y, m, d, 12, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let non_git = dir.path().join("notes");
+        std::fs::create_dir_all(&non_git).unwrap();
+        let non_git_str = non_git.to_string_lossy().to_string();
+
+        let manifest = ProjectsManifest {
+            orgs: BTreeMap::new(),
+            repos: vec![RepoEntry {
+                org: "org-a".into(),
+                product: "app".into(),
+                repo: "app".into(),
+                remotes: vec![],
+                paths: vec![non_git_str.clone()],
+                names: vec![],
+            }],
+            umbrella: UmbrellaConfig::default(),
+            discovery: DiscoveryConfig::default(),
+            path_rules: vec![],
+        };
+        let resolver = ManifestResolver::new(manifest);
+        let mut store = IndexStore::open_in_memory().unwrap();
+        let open_session = SessionRecord {
+            session_key: "dev:claude:open".into(),
+            device_id: "dev".into(),
+            source: "claude".into(),
+            native_id: "open".into(),
+            parent_session_key: None,
+            title_redacted: None,
+            cwd_primary: Some(non_git_str),
+            org: None,
+            project: None,
+            repo: None,
+            started_at_ms: ts(2026, 11, 10),
+            ended_at_ms: 0,
+            duration_active_ms: 3_600_000,
+            total_cost_usd: 15.0,
+            is_local_model: false,
+            raw_extra_json: None,
+            work_mode: None,
+            user_prompts: 0,
+        };
+        store
+            .upsert_parse_batch(&burnlog_core::ParseBatch {
+                sessions: vec![open_session.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let filter = QueryFilter {
+            since: Some("2026-11-09".into()),
+            until: Some("2026-11-11".into()),
+            ..QueryFilter::default()
+        };
+        let report = query_roi(&mut store, &resolver, &filter, false).unwrap();
+        assert_eq!(report.projects_total, 1);
+        assert!((report.total_all_spend_usd - 15.0).abs() < 1e-6);
+
+        // Verify scan window clamping handles ended_at_ms == 0 and tight filter bounds.
+        assert_eq!(
+            clamp_scan_bounds(
+                &[&open_session],
+                Some(ts(2026, 11, 9)),
+                Some(ts(2026, 11, 11))
+            ),
+            (ts(2026, 11, 10), ts(2026, 11, 10))
+        );
+        let wide = SessionRecord {
+            started_at_ms: ts(2026, 1, 1),
+            ended_at_ms: ts(2026, 12, 31),
+            ..open_session
+        };
+        assert_eq!(
+            clamp_scan_bounds(&[&wide], Some(ts(2026, 11, 1)), Some(ts(2026, 11, 30))),
+            (ts(2026, 11, 1), ts(2026, 11, 30))
+        );
     }
 }

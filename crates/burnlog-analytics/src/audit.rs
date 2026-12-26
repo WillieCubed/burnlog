@@ -29,8 +29,15 @@ pub fn query_audit(store: &IndexStore, roots: &DiscoveryRoots) -> Result<AuditRe
     let mut findings = Vec::new();
 
     // 1. Unpriced models.
+    let unpriced_turns = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM turns WHERE is_unpriced != 0",
+            [],
+            |r| r.get::<_, i64>(0),
+        )?
+        .max(0) as usize;
     let mut unpriced_models = Vec::new();
-    let mut unpriced_turns = 0usize;
     {
         let mut stmt = store.conn().prepare(
             "SELECT model, COUNT(*) FROM turns WHERE is_unpriced != 0 GROUP BY model ORDER BY COUNT(*) DESC LIMIT 20",
@@ -38,9 +45,7 @@ pub fn query_audit(store: &IndexStore, roots: &DiscoveryRoots) -> Result<AuditRe
         for row in stmt.query_map([], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
         })? {
-            let (m, cnt) = row?;
-            unpriced_turns += cnt;
-            unpriced_models.push((m, cnt));
+            unpriced_models.push(row?);
         }
     }
     if unpriced_turns > 0 {
@@ -116,7 +121,12 @@ pub fn query_audit(store: &IndexStore, roots: &DiscoveryRoots) -> Result<AuditRe
     }
 
     // 4. Claude retention / auto-delete setting.
-    let claude_settings = roots.home.join(".claude").join("settings.json");
+    let claude_dir = roots
+        .claude_projects
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| roots.home.join(".claude"));
+    let claude_settings = claude_dir.join("settings.json");
     if let Ok(raw) = std::fs::read_to_string(&claude_settings)
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
         && let Some(days) = val.get("cleanupPeriodDays").and_then(|v| v.as_u64())
@@ -186,5 +196,56 @@ mod tests {
         assert_eq!(rep.runaway_poll_loops, 1);
         assert_eq!(rep.oversized_images, 1);
         assert!((rep.max_image_mb - 2.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn counts_all_unpriced_turns_and_uses_claude_projects_parent() {
+        use burnlog_core::{TokenCounts, TurnRecord};
+
+        let mut store = IndexStore::open_in_memory().unwrap();
+        let turns: Vec<TurnRecord> = (0..25)
+            .map(|i| TurnRecord {
+                session_key: "d:claude:s1".into(),
+                turn_id: format!("t{i}"),
+                parent_turn_id: None,
+                model: format!("unpriced-model-{i:02}"),
+                timestamp_ms: i as i64 + 1,
+                cwd: None,
+                tokens: TokenCounts::default(),
+                cost_usd: 0.0,
+                is_unpriced: true,
+                duration_ms: None,
+                is_sidechain: false,
+                request_key: None,
+            })
+            .collect();
+        store
+            .upsert_parse_batch(&ParseBatch {
+                turns,
+                ..Default::default()
+            })
+            .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let custom_claude_dir = dir.path().join("custom-claude-config");
+        let custom_projects = custom_claude_dir.join("projects");
+        std::fs::create_dir_all(&custom_projects).unwrap();
+        std::fs::write(
+            custom_claude_dir.join("settings.json"),
+            r#"{"cleanupPeriodDays": 30}"#,
+        )
+        .unwrap();
+
+        let mut roots = DiscoveryRoots::under(dir.path());
+        roots.claude_projects = custom_projects;
+        let rep = query_audit(&store, &roots).unwrap();
+        assert_eq!(rep.unpriced_turns, 25);
+        assert_eq!(rep.unpriced_models.len(), 20);
+        let retention = rep
+            .findings
+            .iter()
+            .find(|f| f.kind == "retention_policy")
+            .expect("retention finding from custom CLAUDE_CONFIG_DIR");
+        assert_eq!(retention.severity, "critical");
     }
 }
