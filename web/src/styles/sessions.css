@@ -200,7 +200,6 @@
 
 .message-row {
   display: grid;
-  /* A fixed second column keeps every bar the same length, so spends compare by eye. */
   grid-template-columns: minmax(0, 1fr) 80px;
   align-items: center;
   gap: 6px 16px;
@@ -249,11 +248,22 @@
   display: block;
 }
 
-.message-turns {
-  font-size: 12px;
+.message-row .meter {
+  grid-column: 1 / -1;
+}
+
+.message-rest {
   color: var(--wc-on-surface-variant);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
+  cursor: default;
+}
+
+.message-rest:hover {
+  background: transparent;
+}
+
+.message-more {
+  justify-self: start;
+  margin-top: 10px;
 }
 
 .session-full-bar {

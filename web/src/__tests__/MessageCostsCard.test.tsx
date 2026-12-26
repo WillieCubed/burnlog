@@ -28,8 +28,8 @@ describe("MessageCostsCard", () => {
 
   it("folds long sessions and reports spend that no message explains", () => {
     const html = renderToString(<MessageCostsCard costs={costs(Array(12).fill(1), 2.5)} />);
-    expect(html).toContain("8 of 12");
+    expect(html.match(/class="message-text"/g)).toHaveLength(8);
     expect(html).toContain("Show all 12");
-    expect(html).toContain("$2.50 was spent before your first message.");
+    expect(html).toMatch(/Before the first message.*\$2\.50/);
   });
 });
