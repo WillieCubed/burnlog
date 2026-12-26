@@ -1,9 +1,12 @@
-//! Longest-prefix org/product/repo attribution, umbrella per-turn splits, and cross-device dedup.
+//! Longest-prefix org/product/repo attribution, non-coding project matching, umbrella splits, and dedup.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
 
+use anyhow::Result;
+pub use burnlog_core::config::{ProjectEntry, ProjectKind};
 use burnlog_core::{ProjectsManifest, SessionRecord, TurnRecord, local_home, normalize_home_tilde};
 use regex::Regex;
 
@@ -44,7 +47,7 @@ impl Attribution {
     }
 }
 
-/// Fast compiled matcher derived from `ProjectsManifest`.
+/// Fast compiled matcher derived from `ProjectsManifest` and optional `[[projects]]` metadata.
 pub struct ManifestResolver {
     manifest: ProjectsManifest,
     paths: Vec<(String, Attribution)>,
@@ -53,6 +56,10 @@ pub struct ManifestResolver {
     umbrellas: Vec<(String, String, Option<String>, Option<String>)>,
     worktree_roots: Vec<String>,
     path_rules: Vec<(String, Attribution)>,
+    project_kinds: HashMap<Attribution, ProjectKind>,
+    mcp_rules: Vec<(String, Attribution)>,
+    file_rules: Vec<(String, Attribution)>,
+    title_rules: Vec<(String, Attribution)>,
     discovered_remotes: Vec<(String, String)>,
     local_home: String,
 }
@@ -63,32 +70,96 @@ impl ManifestResolver {
     }
 
     pub fn with_home(manifest: ProjectsManifest, home: String) -> Self {
+        let projects: Vec<ProjectEntry> = manifest
+            .repos
+            .iter()
+            .cloned()
+            .map(ProjectEntry::from)
+            .collect();
+        Self::with_home_and_projects(manifest, home, &projects)
+    }
+
+    pub fn with_projects(manifest: ProjectsManifest, projects: &[ProjectEntry]) -> Self {
+        Self::with_home_and_projects(manifest, local_home(), projects)
+    }
+
+    pub fn with_home_and_projects(
+        manifest: ProjectsManifest,
+        home: String,
+        projects: &[ProjectEntry],
+    ) -> Self {
         let mut paths = Vec::new();
         let mut remotes = HashMap::new();
         let mut names_map: BTreeMap<String, Attribution> = BTreeMap::new();
+        let mut project_kinds: HashMap<Attribution, ProjectKind> = HashMap::new();
+        let mut mcp_rules = Vec::new();
+        let mut file_rules = Vec::new();
+        let mut title_rules = Vec::new();
+        let mut seen_targets: HashSet<Attribution> = HashSet::new();
 
+        // Index manifest repos first so legacy entries always match even if omitted from `projects`.
         for r in &manifest.repos {
             let target = Attribution {
                 org: r.org.clone(),
                 product: r.product.clone(),
                 repo: r.repo.clone(),
             };
-            for rem in &r.remotes {
-                remotes.insert(rem.to_ascii_lowercase().trim().to_string(), target.clone());
+            seen_targets.insert(target.clone());
+            project_kinds
+                .entry(target.clone())
+                .or_insert(ProjectKind::Code);
+            index_entry_matchers(
+                &target,
+                &r.remotes,
+                &r.paths,
+                &r.names,
+                &home,
+                &mut remotes,
+                &mut paths,
+                &mut names_map,
+            );
+        }
+
+        for proj in projects {
+            let target = Attribution {
+                org: proj.org.clone(),
+                product: proj.product.clone(),
+                repo: proj.effective_repo().to_string(),
+            };
+            // Explicit project entry overrides the default Code kind set for manifest repos.
+            project_kinds.insert(target.clone(), proj.kind);
+            if seen_targets.insert(target.clone()) {
+                index_entry_matchers(
+                    &target,
+                    &proj.remotes,
+                    &proj.paths,
+                    &proj.names,
+                    &home,
+                    &mut remotes,
+                    &mut paths,
+                    &mut names_map,
+                );
             }
-            for p in &r.paths {
-                let norm = normalize_home_tilde(p, Some(&home)).to_ascii_lowercase();
-                let clean = if norm != "/" && norm != "~" {
-                    norm.trim_end_matches('/').to_string()
-                } else {
-                    norm
-                };
-                paths.push((clean, target.clone()));
+            for server in &proj.mcp_servers {
+                let norm = server.trim().to_ascii_lowercase();
+                if !norm.is_empty() {
+                    mcp_rules.push((norm, target.clone()));
+                }
             }
-            for n in &r.names {
-                names_map.insert(n.to_ascii_lowercase().trim().to_string(), target.clone());
+            for pat in &proj.file_patterns {
+                let norm = pat.replace('\\', "/").trim().to_ascii_lowercase();
+                if !norm.is_empty() {
+                    file_rules.push((norm, target.clone()));
+                }
+            }
+            for pat in &proj.title_patterns {
+                let norm = pat.trim().to_ascii_lowercase();
+                if !norm.is_empty() {
+                    title_rules.push((norm, target.clone()));
+                }
             }
         }
+
         paths.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
 
         let mut names: Vec<(String, Attribution)> = names_map.into_iter().collect();
@@ -99,14 +170,8 @@ impl ManifestResolver {
             .paths
             .iter()
             .map(|u| {
-                let norm = normalize_home_tilde(&u.path, Some(&home)).to_ascii_lowercase();
-                let clean = if norm != "/" && norm != "~" {
-                    norm.trim_end_matches('/').to_string()
-                } else {
-                    norm
-                };
                 (
-                    clean,
+                    normalize_path(&u.path, &home),
                     u.org.clone(),
                     u.default_product.clone(),
                     u.default_repo.clone(),
@@ -119,12 +184,7 @@ impl ManifestResolver {
             .discovery
             .worktree_roots
             .iter()
-            .map(|w| {
-                normalize_home_tilde(w, Some(&home))
-                    .to_ascii_lowercase()
-                    .trim_end_matches('/')
-                    .to_string()
-            })
+            .map(|w| normalize_path(w, &home))
             .collect();
         worktree_roots.sort_by_key(|w| std::cmp::Reverse(w.len()));
 
@@ -151,31 +211,58 @@ impl ManifestResolver {
             umbrellas,
             worktree_roots,
             path_rules,
+            project_kinds,
+            mcp_rules,
+            file_rules,
+            title_rules,
             discovered_remotes: Vec::new(),
             local_home: home,
         }
+    }
+
+    /// Load a manifest file with full `[[projects]]` metadata into a resolver.
+    pub fn from_path(path: &Path) -> Result<Self> {
+        let (manifest, projects) = ProjectsManifest::load_with_projects(path)?;
+        Ok(Self::with_projects(manifest, &projects))
+    }
+
+    /// Load the default manifest file with full `[[projects]]` metadata, if present.
+    pub fn load_default() -> Option<Self> {
+        let (_path, manifest, projects) = ProjectsManifest::load_default_with_projects()?;
+        Some(Self::with_projects(manifest, &projects))
     }
 
     pub fn manifest(&self) -> &ProjectsManifest {
         &self.manifest
     }
 
-    /// Add git remote discoveries mapping normalized repo path -> `owner/repo`.
+    /// Return the configured `ProjectKind` for an attribution target.
+    pub fn project_kind(&self, attr: &Attribution) -> ProjectKind {
+        if let Some(&kind) = self.project_kinds.get(attr) {
+            return kind;
+        }
+        if attr.is_unmapped() || attr.repo == "unattributed" {
+            ProjectKind::General
+        } else {
+            ProjectKind::Code
+        }
+    }
+
+    /// Add a git remote discovery mapping normalized repo path -> `owner/repo`.
     pub fn add_discovered_remote(&mut self, path: &str, remote: &str) {
-        let norm = normalize_home_tilde(path, Some(&self.local_home))
-            .to_ascii_lowercase()
-            .trim_end_matches('/')
-            .to_string();
         if let Some(slug) = clean_remote(remote) {
-            self.discovered_remotes.push((norm, slug));
-            self.discovered_remotes
-                .sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
+            let norm = normalize_path(path, &self.local_home);
+            let idx = self
+                .discovered_remotes
+                .partition_point(|(p, _)| p.len() >= norm.len());
+            self.discovered_remotes.insert(idx, (norm, slug));
         }
     }
 
     /// Discover `origin` remotes for direct child repos under `discovery.org_dirs`.
     pub fn discover_local_git_remotes(&mut self) {
         let dirs = self.manifest.discovery.org_dirs.clone();
+        let start_len = self.discovered_remotes.len();
         for raw_base in dirs {
             let expanded = burnlog_core::expand_home(&raw_base, Some(&self.local_home));
             let Ok(rd) = std::fs::read_dir(&expanded) else {
@@ -193,10 +280,15 @@ impl ManifestResolver {
                 {
                     let url = String::from_utf8_lossy(&out.stdout);
                     if let Some(slug) = clean_remote(url.trim()) {
-                        self.add_discovered_remote(&p.to_string_lossy(), &slug);
+                        let norm = normalize_path(&p.to_string_lossy(), &self.local_home);
+                        self.discovered_remotes.push((norm, slug));
                     }
                 }
             }
+        }
+        if self.discovered_remotes.len() > start_len {
+            self.discovered_remotes
+                .sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
         }
     }
 
@@ -205,13 +297,45 @@ impl ManifestResolver {
         self.remotes.get(&slug)
     }
 
+    pub fn match_mcp_server(&self, server: &str) -> Option<&Attribution> {
+        let norm = server.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return None;
+        }
+        self.mcp_rules
+            .iter()
+            .find(|(pat, _)| *pat == norm)
+            .map(|(_, target)| target)
+    }
+
+    pub fn match_file_path(&self, file_path: &str) -> Option<&Attribution> {
+        let norm = file_path.replace('\\', "/").trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return None;
+        }
+        self.file_rules
+            .iter()
+            .find(|(pat, _)| matches_pattern(&norm, pat))
+            .map(|(_, target)| target)
+    }
+
+    pub fn match_title(&self, title: Option<&str>) -> Option<&Attribution> {
+        let norm = title?.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return None;
+        }
+        self.title_rules
+            .iter()
+            .find(|(pat, _)| matches_pattern(&norm, pat))
+            .map(|(_, target)| target)
+    }
+
     pub fn match_umbrella(&self, path: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
-        let norm = normalize_home_tilde(path, Some(&self.local_home)).to_ascii_lowercase();
-        let low = if norm != "/" && norm != "~" {
-            norm.trim_end_matches('/')
-        } else {
-            norm.as_str()
-        };
+        let low = normalize_path(path, &self.local_home);
+        self.match_umbrella_normalized(&low)
+    }
+
+    fn match_umbrella_normalized(&self, low: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
         for (upath, uorg, dprod, drepo) in &self.umbrellas {
             if low == upath.as_str() {
                 return Some((uorg.as_str(), dprod.as_deref(), drepo.as_deref()));
@@ -226,33 +350,27 @@ impl ManifestResolver {
         if raw.is_empty() {
             return None;
         }
-        let norm = normalize_home_tilde(raw, Some(&self.local_home)).to_ascii_lowercase();
-        let low = if norm != "/" && norm != "~" {
-            norm.trim_end_matches('/')
-        } else {
-            norm.as_str()
-        };
-        if self.match_umbrella(low).is_some() {
+        let low = normalize_path(raw, &self.local_home);
+        if self.match_umbrella_normalized(&low).is_some() {
             return None;
         }
         for (rpath, slug) in &self.discovered_remotes {
-            if (low == rpath.as_str() || low.starts_with(&format!("{rpath}/")))
+            if path_matches_prefix(&low, rpath)
                 && let Some(hit) = self.remotes.get(slug)
             {
                 return Some(hit.clone());
             }
         }
         for (prefix, target) in &self.paths {
-            if low == prefix.as_str()
-                || low.starts_with(&format!("{prefix}/"))
+            if path_matches_prefix(&low, prefix)
                 || (prefix.ends_with('-') && low.starts_with(prefix.as_str()))
             {
                 return Some(target.clone());
             }
         }
-        if let Some(wt_name) = self.strip_worktree_repo_name(low) {
+        if let Some(wt_name) = self.strip_worktree_repo_name(&low) {
             for (k, target) in &self.names {
-                if wt_name == *k || wt_name.starts_with(&format!("{k}-")) {
+                if name_matches_prefix(&wt_name, k) {
                     return Some(target.clone());
                 }
             }
@@ -262,26 +380,45 @@ impl ManifestResolver {
                 return Some(target.clone());
             }
         }
-        None
-    }
-
-    fn strip_worktree_repo_name(&self, low_path: &str) -> Option<String> {
-        for wt_root in &self.worktree_roots {
-            let prefix = format!("{wt_root}/");
-            if let Some(rest) = low_path.strip_prefix(&prefix) {
-                let parts: Vec<&str> = rest.split('/').collect();
-                if wt_root.ends_with("/.codex/worktrees") && parts.len() >= 2 {
-                    return Some(parts[1].to_string());
-                }
-                if let Some(first) = parts.first() {
-                    return Some(WORKTREE_TS_RE.replace(first, "").to_string());
-                }
+        for (pat, target) in &self.file_rules {
+            if matches_pattern(&low, pat) {
+                return Some(target.clone());
             }
         }
         None
     }
 
-    /// Resolve a session's primary attribution, inheriting from parent session or git remote.
+    fn strip_worktree_repo_name(&self, low_path: &str) -> Option<String> {
+        for wt_root in &self.worktree_roots {
+            if let Some(rest) = low_path
+                .strip_prefix(wt_root.as_str())
+                .and_then(|r| r.strip_prefix('/'))
+            {
+                let mut parts = rest.split('/');
+                let first = parts.next()?;
+                if wt_root.ends_with("/.codex/worktrees")
+                    && let Some(second) = parts.next()
+                {
+                    return Some(second.to_string());
+                }
+                return Some(WORKTREE_TS_RE.replace(first, "").to_string());
+            }
+        }
+        None
+    }
+
+    /// Resolve a session's primary attribution and project kind.
+    pub fn resolve_session_kind(
+        &self,
+        session: &SessionRecord,
+        by_key: &HashMap<String, &SessionRecord>,
+    ) -> (Attribution, ProjectKind) {
+        let attr = self.resolve_session(session, by_key);
+        let kind = self.project_kind(&attr);
+        (attr, kind)
+    }
+
+    /// Resolve a session's primary attribution, checking remote, cwd, parent, mcp/file, and title rules.
     pub fn resolve_session(
         &self,
         session: &SessionRecord,
@@ -300,10 +437,12 @@ impl ManifestResolver {
         if !seen.insert(session.session_key.clone()) {
             return Attribution::unmapped();
         }
+        let extra_val = session
+            .raw_extra_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
         // Check embedded git_url / repository hints from Codex and Copilot metadata.
-        if let Some(extra) = session.raw_extra_json.as_deref()
-            && let Ok(val) = serde_json::from_str::<serde_json::Value>(extra)
-        {
+        if let Some(val) = extra_val.as_ref() {
             for k in ["git_url", "repository"] {
                 if let Some(hit) = self.match_remote(val.get(k).and_then(|v| v.as_str())) {
                     return hit.clone();
@@ -349,7 +488,36 @@ impl ManifestResolver {
         if let Some(pid) = session.parent_session_key.as_deref()
             && let Some(parent) = by_key.get(pid)
         {
-            return self.resolve_session_inner(parent, by_key, seen);
+            let phit = self.resolve_session_inner(parent, by_key, seen);
+            if !phit.is_unmapped() {
+                return phit;
+            }
+        }
+        // Fallback to non-coding MCP server, file pattern, and title rules.
+        if let Some(val) = extra_val.as_ref() {
+            if let Some(servers) = val.get("mcp_servers").and_then(|v| v.as_array()) {
+                for s in servers {
+                    if let Some(name) = s.as_str()
+                        && let Some(hit) = self.match_mcp_server(name)
+                    {
+                        return hit.clone();
+                    }
+                }
+            }
+            for key in ["file_paths", "files"] {
+                if let Some(files) = val.get(key).and_then(|v| v.as_array()) {
+                    for f in files {
+                        if let Some(path) = f.as_str()
+                            && let Some(hit) = self.match_file_path(path)
+                        {
+                            return hit.clone();
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(hit) = self.match_title(session.title_redacted.as_deref()) {
+            return hit.clone();
         }
         Attribution::unmapped()
     }
@@ -363,6 +531,92 @@ impl ManifestResolver {
         }
         session_fallback.clone()
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn index_entry_matchers(
+    target: &Attribution,
+    entry_remotes: &[String],
+    entry_paths: &[String],
+    entry_names: &[String],
+    home: &str,
+    remotes: &mut HashMap<String, Attribution>,
+    paths: &mut Vec<(String, Attribution)>,
+    names_map: &mut BTreeMap<String, Attribution>,
+) {
+    for rem in entry_remotes {
+        remotes.insert(rem.to_ascii_lowercase().trim().to_string(), target.clone());
+    }
+    for p in entry_paths {
+        paths.push((normalize_path(p, home), target.clone()));
+    }
+    for n in entry_names {
+        names_map.insert(n.to_ascii_lowercase().trim().to_string(), target.clone());
+    }
+}
+
+fn normalize_path(raw: &str, home: &str) -> String {
+    let norm = normalize_home_tilde(raw, Some(home)).to_ascii_lowercase();
+    if norm != "/" && norm != "~" {
+        norm.trim_end_matches('/').to_string()
+    } else {
+        norm
+    }
+}
+
+#[inline]
+fn path_matches_prefix(path: &str, prefix: &str) -> bool {
+    if path == prefix {
+        return true;
+    }
+    if prefix.ends_with('/') {
+        return path.starts_with(prefix);
+    }
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+#[inline]
+fn name_matches_prefix(name: &str, prefix: &str) -> bool {
+    if name == prefix {
+        return true;
+    }
+    name.strip_prefix(prefix)
+        .is_some_and(|rest| rest.starts_with('-'))
+}
+
+fn matches_pattern(haystack: &str, pattern: &str) -> bool {
+    if pattern.contains('*') || pattern.contains('?') {
+        glob_match(pattern.as_bytes(), haystack.as_bytes())
+    } else {
+        haystack.contains(pattern)
+    }
+}
+
+fn glob_match(pat: &[u8], text: &[u8]) -> bool {
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+    while ti < text.len() {
+        if pi < pat.len() && (pat[pi] == b'?' || pat[pi] == text[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pat.len() && pat[pi] == b'*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pat.len()
 }
 
 /// Filter by `device` strictly BEFORE cross-device deduplication on `(source, native_id)`.
@@ -516,5 +770,134 @@ mod tests {
         assert_eq!(only_a.len(), 1);
         assert_eq!(d_a, 0);
         assert_eq!(only_a[0].device_id, "a");
+    }
+
+    #[test]
+    fn resolves_non_coding_projects_by_title_file_mcp_and_kind() {
+        let raw = r#"
+[[repos]]
+org = "org-a"
+product = "app"
+repo = "app"
+paths = ["~/Projects/org-a/app"]
+
+[[projects]]
+org = "org-a"
+product = "handbook"
+kind = "writing"
+paths = ["~/Docs/handbook"]
+mcp_servers = ["Docs-MCP"]
+file_patterns = ["chapters/*.md", "drafts/"]
+title_patterns = ["chapter *", "style guide"]
+
+[[projects]]
+org = "org-a"
+product = "research"
+kind = "research"
+title_patterns = ["market brief"]
+"#;
+        let (manifest, projects) = ProjectsManifest::parse_with_projects(raw).unwrap();
+        let r = ManifestResolver::with_home_and_projects(manifest, "/workspace".into(), &projects);
+        let by_key = HashMap::new();
+
+        let make_session =
+            |id: &str, cwd: Option<&str>, title: Option<&str>, extra: Option<&str>| SessionRecord {
+                session_key: format!("d:claude:{id}"),
+                device_id: "d".into(),
+                source: "claude".into(),
+                native_id: id.into(),
+                parent_session_key: None,
+                title_redacted: title.map(str::to_string),
+                cwd_primary: cwd.map(str::to_string),
+                org: None,
+                project: None,
+                repo: None,
+                started_at_ms: 1000,
+                ended_at_ms: 2000,
+                duration_active_ms: 0,
+                total_cost_usd: 1.0,
+                is_local_model: false,
+                raw_extra_json: extra.map(str::to_string),
+                work_mode: None,
+                user_prompts: 0,
+            };
+
+        // Explicit repo cwd still wins over title pattern and keeps Code kind.
+        let s_repo = make_session(
+            "s-repo",
+            Some("/workspace/Projects/org-a/app"),
+            Some("Chapter 1 notes"),
+            None,
+        );
+        let (attr, kind) = r.resolve_session_kind(&s_repo, &by_key);
+        assert_eq!(attr.product, "app");
+        assert_eq!(kind, ProjectKind::Code);
+
+        // Title glob matches writing project when cwd is unmapped.
+        let s_title = make_session(
+            "s-title",
+            Some("/workspace/tmp"),
+            Some("Chapter 4 outline"),
+            None,
+        );
+        let (attr, kind) = r.resolve_session_kind(&s_title, &by_key);
+        assert_eq!(attr.product, "handbook");
+        assert_eq!(attr.repo, "handbook");
+        assert_eq!(kind, ProjectKind::Writing);
+
+        // Title substring matches research project.
+        let s_res = make_session("s-res", None, Some("Q4 Market Brief draft"), None);
+        let (attr, kind) = r.resolve_session_kind(&s_res, &by_key);
+        assert_eq!(attr.product, "research");
+        assert_eq!(kind, ProjectKind::Research);
+
+        // MCP server hint in raw_extra_json matches case-insensitively.
+        let s_mcp = make_session("s-mcp", None, None, Some(r#"{"mcp_servers":["docs-mcp"]}"#));
+        let (attr, kind) = r.resolve_session_kind(&s_mcp, &by_key);
+        assert_eq!(attr.product, "handbook");
+        assert_eq!(kind, ProjectKind::Writing);
+
+        // File pattern matches both glob and substring hints.
+        let s_file = make_session(
+            "s-file",
+            None,
+            None,
+            Some(r#"{"file_paths":["chapters/intro.md"]}"#),
+        );
+        assert_eq!(r.resolve_session(&s_file, &by_key).product, "handbook");
+        assert_eq!(
+            r.resolve_path(Some("/workspace/notes/drafts/sec1.txt"))
+                .unwrap()
+                .product,
+            "handbook"
+        );
+
+        // Unmapped session reports General kind.
+        let s_none = make_session("s-none", Some("/workspace/random"), Some("hello"), None);
+        let (attr, kind) = r.resolve_session_kind(&s_none, &by_key);
+        assert!(attr.is_unmapped());
+        assert_eq!(kind, ProjectKind::General);
+    }
+
+    #[test]
+    fn keeps_discovered_remotes_sorted_and_avoids_partial_prefix_false_matches() {
+        let mut r = sample_resolver();
+        r.add_discovered_remote("/workspace/short", "org-a/app-one");
+        r.add_discovered_remote("/workspace/short/nested", "org-a/app-one");
+        assert!(r.discovered_remotes[0].0.len() > r.discovered_remotes[1].0.len());
+        assert!(
+            r.resolve_path(Some("/workspace/short-other/file"))
+                .is_none()
+        );
+        assert_eq!(
+            r.resolve_path(Some("/workspace/short/sub/file"))
+                .unwrap()
+                .repo,
+            "app-one"
+        );
+        assert!(
+            r.resolve_path(Some("/workspace/Projects/org-a/app-one-extra"))
+                .is_none()
+        );
     }
 }
