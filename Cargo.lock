@@ -325,6 +325,7 @@ dependencies = [
  "burnlog-core",
  "burnlog-pricing",
  "mime_guess",
+ "rusqlite",
  "rust-embed",
  "serde",
  "serde_json",

@@ -203,8 +203,18 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(Arc::new(state))
 }
 
+/// Ensure an existing on-disk index runs additive schema migrations before read-only handlers execute.
+fn migrate_existing_index(index_path: &std::path::Path) -> Result<()> {
+    if index_path.is_file() {
+        let _ = IndexStore::open(index_path)?;
+    }
+    Ok(())
+}
+
 /// Bind strictly to `127.0.0.1:<port>` and serve the embedded UI until Ctrl-C.
 pub async fn serve(cfg: BurnlogConfig, port: u16, open_browser: bool) -> Result<()> {
+    let index_path = cfg.index_path.clone();
+    tokio::task::spawn_blocking(move || migrate_existing_index(&index_path)).await??;
     let state = AppState::new(cfg, None);
     let app = build_router(state);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -1046,5 +1056,105 @@ paths = ["/workspace/acme/app-one"]
         assert_eq!(payload["files_errored"], 2);
         assert_eq!(payload["files_discovered"], 10);
         assert_eq!(payload["files_updated"], 4);
+    }
+
+    #[tokio::test]
+    async fn migrates_v1_database_before_serving_insights_and_outcomes() {
+        let dir = TestDir::new("burnlog-ui-v1-migrate");
+        let index_path = dir.path().join("index.db");
+        {
+            let conn = rusqlite::Connection::open(&index_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO schema_meta (key, value) VALUES ('schema_version', '1');
+                 CREATE TABLE sessions (
+                     session_key        TEXT PRIMARY KEY,
+                     device_id          TEXT NOT NULL,
+                     source             TEXT NOT NULL,
+                     native_id          TEXT NOT NULL,
+                     parent_session_key TEXT,
+                     title_redacted     TEXT,
+                     cwd_primary        TEXT,
+                     org                TEXT,
+                     project            TEXT,
+                     repo               TEXT,
+                     started_at_ms      INTEGER NOT NULL,
+                     ended_at_ms        INTEGER NOT NULL,
+                     duration_active_ms INTEGER NOT NULL DEFAULT 0,
+                     total_cost_usd     REAL NOT NULL DEFAULT 0.0,
+                     is_local_model     INTEGER NOT NULL DEFAULT 0,
+                     raw_extra_json     TEXT
+                 );
+                 CREATE TABLE turns (
+                     session_key           TEXT NOT NULL,
+                     turn_id               TEXT NOT NULL,
+                     parent_turn_id        TEXT,
+                     model                 TEXT NOT NULL,
+                     timestamp_ms          INTEGER NOT NULL,
+                     cwd                   TEXT,
+                     input_tokens          INTEGER NOT NULL DEFAULT 0,
+                     output_tokens         INTEGER NOT NULL DEFAULT 0,
+                     cache_read_tokens     INTEGER NOT NULL DEFAULT 0,
+                     cache_write_5m_tokens INTEGER NOT NULL DEFAULT 0,
+                     cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0,
+                     reasoning_tokens      INTEGER NOT NULL DEFAULT 0,
+                     cost_usd              REAL NOT NULL DEFAULT 0.0,
+                     is_unpriced           INTEGER NOT NULL DEFAULT 0,
+                     duration_ms           INTEGER,
+                     is_sidechain          INTEGER NOT NULL DEFAULT 0,
+                     request_key           TEXT,
+                     PRIMARY KEY (session_key, turn_id)
+                 );
+                 CREATE TABLE tool_calls (
+                     session_key         TEXT NOT NULL,
+                     turn_id             TEXT NOT NULL,
+                     call_id             TEXT NOT NULL,
+                     tool_name           TEXT NOT NULL,
+                     category            TEXT NOT NULL,
+                     timestamp_ms        INTEGER NOT NULL,
+                     duration_ms         INTEGER,
+                     input_bytes         INTEGER NOT NULL DEFAULT 0,
+                     output_bytes        INTEGER NOT NULL DEFAULT 0,
+                     image_bytes         INTEGER NOT NULL DEFAULT 0,
+                     est_injected_tokens INTEGER NOT NULL DEFAULT 0,
+                     is_error            INTEGER NOT NULL DEFAULT 0,
+                     is_ci_poll          INTEGER NOT NULL DEFAULT 0,
+                     is_ci_log           INTEGER NOT NULL DEFAULT 0,
+                     is_sleep_wait       INTEGER NOT NULL DEFAULT 0,
+                     git_commit_sha      TEXT,
+                     PRIMARY KEY (session_key, call_id)
+                 );
+                 INSERT INTO sessions (
+                     session_key, device_id, source, native_id, started_at_ms, ended_at_ms, total_cost_usd
+                 ) VALUES ('dev:claude:legacy', 'dev', 'claude', 'legacy', 1000, 2000, 1.25);
+                 INSERT INTO turns (
+                     session_key, turn_id, model, timestamp_ms, input_tokens, output_tokens, cost_usd
+                 ) VALUES ('dev:claude:legacy', 't1', 'claude-sonnet-4', 1000, 500, 250, 1.25);",
+            )
+            .unwrap();
+        }
+
+        migrate_existing_index(&index_path).unwrap();
+
+        let state = AppState::new(
+            BurnlogConfig {
+                config_dir: dir.path().to_path_buf(),
+                cache_dir: dir.path().to_path_buf(),
+                index_path,
+                device_id: "dev".into(),
+            },
+            None,
+        );
+        let (addr, handle) = spawn_server(state).await;
+
+        let insights = http_get(addr, "/api/v1/insights").await;
+        assert_eq!(insights.status, 200);
+        assert_eq!(insights.json()["total_sessions"], 1);
+
+        let outcomes = http_get(addr, "/api/v1/outcomes").await;
+        assert_eq!(outcomes.status, 200);
+        assert!(outcomes.json()["projects"].is_array());
+
+        handle.abort();
     }
 }

@@ -17,3 +17,6 @@ axum.workspace = true
 tokio.workspace = true
 rust-embed.workspace = true
 mime_guess.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
