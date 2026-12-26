@@ -249,7 +249,7 @@ export function SessionDetailPane({
           </span>
         </div>
 
-        <div class="table-wrap">
+        <div class="table-wrap" role="region" aria-label="Turns table" tabIndex={0}>
           <table>
             <thead>
               <tr>
@@ -278,8 +278,6 @@ export function SessionDetailPane({
                   <Fragment key={rowKey}>
                     <tr
                       class={rowClass || undefined}
-                      tabIndex={expandable ? 0 : undefined}
-                      aria-expanded={expandable ? open : undefined}
                       onClick={
                         expandable
                           ? () =>
@@ -288,27 +286,22 @@ export function SessionDetailPane({
                               )
                           : undefined
                       }
-                      onKeyDown={
-                        expandable
-                          ? (e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                setExpandedTurnId((prev) =>
-                                  prev === turn.turn_id ? null : turn.turn_id,
-                                );
-                              }
-                            }
-                          : undefined
-                      }
                     >
                       <td class="num muted">{fmtNum(idx + 1)}</td>
                       <td class="mono">
                         <span class="cell-with-icon">
-                          <span class="chev-slot" aria-hidden="true">
-                            {expandable ? (
+                          {expandable ? (
+                            <button
+                              type="button"
+                              class="chev-slot chev-btn"
+                              aria-expanded={open}
+                              aria-label={`Tools used in turn ${idx + 1}`}
+                            >
                               <IconChevronRight size={14} class={open ? "chev open" : "chev"} />
-                            ) : null}
-                          </span>
+                            </button>
+                          ) : (
+                            <span class="chev-slot" />
+                          )}
                           <span>
                             {turn.model}{" "}
                             {compacted && <span class="badge warning">compact</span>}{" "}

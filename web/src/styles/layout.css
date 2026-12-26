@@ -85,7 +85,8 @@
   display: none;
 }
 
-.nav button {
+.nav a {
+  text-decoration: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -106,12 +107,12 @@
     color var(--wc-duration-effects) var(--wc-ease-effects);
 }
 
-.nav button:hover {
+.nav a:hover {
   background: var(--wc-tray);
   color: var(--wc-on-surface);
 }
 
-.nav button.active {
+.nav a.active {
   background: var(--wc-primary-container);
   color: var(--wc-on-primary-container);
 }
@@ -152,7 +153,7 @@
     display: flex;
   }
 
-  .nav button {
+  .nav a {
     gap: 12px;
     min-height: 44px;
     border-radius: var(--wc-radius-lg);

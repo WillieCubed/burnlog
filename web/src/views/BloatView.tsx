@@ -16,7 +16,7 @@ export function BloatView({
 }: {
   tools: ToolsResp;
   bloat: BloatResp;
-  audit: AuditResp;
+  audit: AuditResp | null;
   insights?: InsightsResp | null;
 }) {
   const [hoveredSeg, setHoveredSeg] = useState<BloatSegment | null>(null);
@@ -229,7 +229,7 @@ export function BloatView({
               />
             </div>
           </div>
-          <div class="table-wrap">
+          <div class="table-wrap" role="region" aria-label="Tool categories table" tabIndex={0}>
             <table>
               <thead>
                 <tr>
@@ -287,23 +287,20 @@ export function BloatView({
                       <Fragment key={c.category}>
                         <tr
                           class={open ? "clickable row-expanded" : "clickable"}
-                          tabIndex={0}
-                          aria-expanded={open}
                           onClick={() =>
                             setExpandedCat((prev) => (prev === c.category ? null : c.category))
                           }
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              setExpandedCat((prev) => (prev === c.category ? null : c.category));
-                            }
-                          }}
                         >
                           <td>
                             <span class="cell-with-icon">
-                              <span class="chev-slot" aria-hidden="true">
+                              <button
+                                type="button"
+                                class="chev-slot chev-btn"
+                                aria-expanded={open}
+                                aria-label={`Details for ${formatCategory(c.category)}`}
+                              >
                                 <IconChevronRight size={14} class={open ? "chev open" : "chev"} />
-                              </span>
+                              </button>
                               <span class="cell-primary">{formatCategory(c.category)}</span>
                             </span>
                           </td>
@@ -361,7 +358,9 @@ export function BloatView({
         </div>
         <div class="card">
           <h2 class="panel-title">Audit findings</h2>
-          {audit.findings.length === 0 ? (
+          {!audit ? (
+            <div class="empty-state">Checking your logs…</div>
+          ) : audit.findings.length === 0 ? (
             <div class="empty-state">No waste or retention issues flagged.</div>
           ) : (
             audit.findings.map((f) => {

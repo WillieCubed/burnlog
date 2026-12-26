@@ -27,6 +27,7 @@ use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, ProjectsManifest, 
 use burnlog_pricing::PricingResolver;
 use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
+use tower_http::compression::CompressionLayer;
 
 use crate::in_flight::{InFlight, run_cancellable};
 use crate::response_cache::{CacheKey, InputStamps, ResponseCache};
@@ -212,6 +213,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/devices", get(api_devices))
         .route("/api/v1/refresh", post(api_refresh))
         .fallback(static_handler)
+        .layer(CompressionLayer::new())
         .with_state(Arc::new(state))
 }
 
@@ -228,7 +230,7 @@ pub async fn serve(cfg: BurnlogConfig, port: u16, open_browser: bool) -> Result<
     let index_path = cfg.index_path.clone();
     tokio::task::spawn_blocking(move || migrate_existing_index(&index_path)).await??;
     let state = AppState::new(cfg, None);
-    let app = build_router(state);
+    let app = build_router(state.clone());
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
@@ -237,10 +239,28 @@ pub async fn serve(cfg: BurnlogConfig, port: u16, open_browser: bool) -> Result<
     if open_browser {
         open_url(&url);
     }
+    tokio::spawn(warm_cache(state));
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+/// Compute the first screen's data at startup, so opening the page does not wait for it. A request
+/// that arrives meanwhile joins the computation already running.
+async fn warm_cache(state: AppState) {
+    let state = Arc::new(state);
+    let all = || Query(ApiFilter::default());
+    tokio::join!(
+        api_summary(State(state.clone()), all()),
+        api_insights(State(state.clone()), all()),
+        api_projects_tree(State(state.clone()), all()),
+    );
+    // Then the slowest other page, so it does not compete with the first screen.
+    tokio::join!(
+        api_tools(State(state.clone()), all()),
+        api_bloat(State(state), all()),
+    );
 }
 
 fn open_url(url: &str) {
@@ -446,8 +466,24 @@ async fn api_session_detail(
             "session_key": id,
             "title": title,
             "message_costs": message_costs,
-            "turns": turns,
-            "tool_calls": tool_calls,
+            // Only what the page shows. Whole rows made a long session 11 MB.
+            "turns": turns.iter().map(|t| serde_json::json!({
+                "turn_id": t.turn_id,
+                "model": t.model,
+                "timestamp_ms": t.timestamp_ms,
+                "cost_usd": t.cost_usd,
+                "tokens": t.tokens,
+            })).collect::<Vec<_>>(),
+            "tool_calls": tool_calls.iter().map(|c| serde_json::json!({
+                "call_id": c.call_id,
+                "turn_id": c.turn_id,
+                "tool_name": c.tool_name,
+                "category": c.category,
+                "output_bytes": c.output_bytes,
+                "image_bytes": c.image_bytes,
+                "duration_ms": c.duration_ms,
+                "is_error": c.is_error,
+            })).collect::<Vec<_>>(),
         }))
     })
     .await
@@ -584,6 +620,10 @@ async fn static_handler(uri: Uri) -> Response {
     };
     let (served_path, file) = match Assets::get(path) {
         Some(content) => (path, Some(content)),
+        // A missing file is a 404, so tools that probe for well-known files do not get HTML.
+        None if path.contains('.') => {
+            return (StatusCode::NOT_FOUND, "not found").into_response();
+        }
         None if path != "index.html" => ("index.html", Assets::get("index.html")),
         None => ("index.html", None),
     };
@@ -599,6 +639,11 @@ async fn static_handler(uri: Uri) -> Response {
                 resp.headers_mut().insert(
                     header::CACHE_CONTROL,
                     header::HeaderValue::from_static(IMMUTABLE_CACHE_CONTROL),
+                );
+            } else if served_path.starts_with("fonts/") {
+                resp.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("public, max-age=2592000"),
                 );
             }
             resp
@@ -1008,6 +1053,9 @@ paths = ["/workspace/acme/app-two"]
                 .is_some_and(|v| v.contains("text/html"))
         );
         assert!(index.header("cache-control").is_none());
+
+        let missing = http_get(addr, "/.well-known/ai-catalog.json").await;
+        assert_eq!(missing.status, 404);
 
         let asset_path = Assets::iter()
             .find(|p| p.starts_with("assets/"))

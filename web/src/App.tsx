@@ -1,3 +1,4 @@
+import type { FunctionComponent } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { fmtLongDate, fmtShortDate } from "./charts";
 import type { SortDir } from "./components/TableControls";
@@ -20,11 +21,45 @@ import {
   IconTerminal,
   IconX,
 } from "./icons";
-import { BloatView } from "./views/BloatView";
 import { OverviewView } from "./views/OverviewView";
-import { ProjectsView } from "./views/ProjectsView";
-import { RoiView } from "./views/RoiView";
-import { SessionsView } from "./views/SessionsView";
+
+const TAB_HASHES: Record<Tab, string> = {
+  overview: "#/",
+  projects: "#/projects",
+  sessions: "#/sessions",
+  bloat: "#/context",
+  roi: "#/outcomes",
+};
+
+function tabFromHash(hash: string): Tab {
+  if (hash.startsWith("#/sessions")) return "sessions";
+  if (hash === "#/spend-map") return "projects";
+  const found = (Object.keys(TAB_HASHES) as Tab[]).find((t) => TAB_HASHES[t] === hash);
+  return found ?? "overview";
+}
+
+/** Loads a page's code the first time the page opens, so the first screen stays small. */
+function lazyView<P extends object>(load: () => Promise<FunctionComponent<P>>) {
+  let loaded: FunctionComponent<P> | null = null;
+  return function LazyView(props: P) {
+    const [, setReady] = useState(loaded !== null);
+    useEffect(() => {
+      if (!loaded) {
+        void load().then((view) => {
+          loaded = view;
+          setReady(true);
+        });
+      }
+    }, []);
+    const View = loaded;
+    return View ? <View {...props} /> : null;
+  };
+}
+
+const BloatView = lazyView(() => import("./views/BloatView").then((m) => m.BloatView));
+const ProjectsView = lazyView(() => import("./views/ProjectsView").then((m) => m.ProjectsView));
+const RoiView = lazyView(() => import("./views/RoiView").then((m) => m.RoiView));
+const SessionsView = lazyView(() => import("./views/SessionsView").then((m) => m.SessionsView));
 
 function dataLevelIsDrillable(level: string): boolean {
   return level === "org" || level === "product";
@@ -40,7 +75,7 @@ function escapeTomlString(value: string): string {
 }
 
 export function App() {
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = useState<Tab>(() => tabFromHash(window.location.hash));
   const [source, setSource] = useState("");
   const [since, setSince] = useState("");
   const [until, setUntil] = useState("");
@@ -175,12 +210,21 @@ export function App() {
       } else {
         setDetailExpanded(false);
         setSpendMapImmersive(false);
+        setTab(tabFromHash(hash));
       }
     };
     syncFromHash();
     window.addEventListener("hashchange", syncFromHash);
     return () => window.removeEventListener("hashchange", syncFromHash);
   }, [data.loadSessionDetail]);
+
+  useEffect(() => {
+    document.title = `${TAB_TITLES[tab]} · burnlog`;
+    const hash = window.location.hash;
+    if (tabFromHash(hash) !== tab) {
+      window.history.replaceState(null, "", TAB_HASHES[tab]);
+    }
+  }, [tab]);
 
   useEffect(() => {
     if (!spendMapImmersive) return;
@@ -337,16 +381,13 @@ export function App() {
                   ["roi", "Outcomes & Devices", <IconGitCommit size={15} />],
                 ] as const
               ).map(([id, label, icon]) => (
-                <button
+                <a
                   key={id}
-                  type="button"
+                  href={TAB_HASHES[id]}
                   class={tab === id ? "active" : ""}
                   aria-current={tab === id ? "page" : undefined}
                   onClick={() => {
                     if (id === "sessions") setDetailExpanded(false);
-                    if (window.location.hash.startsWith("#/sessions/")) {
-                      window.history.replaceState(null, "", "#/");
-                    }
                     setTab(id);
                     if (menuOpen) {
                       setMenuOpen(false);
@@ -356,7 +397,7 @@ export function App() {
                 >
                   {icon}
                   <span>{label}</span>
-                </button>
+                </a>
               ))}
             </nav>
           </div>
@@ -610,7 +651,7 @@ export function App() {
             onFilterSource={(name) => setSource((prev) => (prev === name ? "" : name))}
           />
         )}
-        {tab === "bloat" && data.tools && data.bloat && data.audit && !data.loading && (
+        {tab === "bloat" && data.tools && data.bloat && !data.loading && (
           <BloatView
             tools={data.tools}
             bloat={data.bloat}
