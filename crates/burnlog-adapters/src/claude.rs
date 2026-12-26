@@ -18,7 +18,7 @@ use crate::classify::{
 };
 use crate::{AdapterContext, SourceAdapter, SourceTarget, check_file_cursor, open_buffered_reader};
 
-pub const PARSER_VERSION: u32 = 1;
+pub const PARSER_VERSION: u32 = 2;
 
 pub struct ClaudeAdapter;
 
@@ -100,6 +100,7 @@ impl SourceAdapter for ClaudeAdapter {
         let mut timestamps = Vec::new();
         let mut cwd_primary: Option<String> = None;
         let mut last_cwd: Option<String> = None;
+        let mut user_prompts = 0u64;
         let mut line = String::new();
         let mut line_idx = 0u64;
         let mut reader = reader;
@@ -124,11 +125,13 @@ impl SourceAdapter for ClaudeAdapter {
             if line.trim().is_empty() {
                 continue;
             }
-            // Fast byte prefilter: skip progress, snapshot, queue, and plain user text lines
+            // Fast byte prefilter: skip progress, snapshot, and queue lines
             // without allocating a serde_json DOM tree.
             let has_assistant = line.contains("\"assistant\"");
             let has_tool_result = line.contains("\"tool_result\"");
-            if !has_assistant && !has_tool_result {
+            let has_user = !is_subagent
+                && (line.contains("\"type\":\"user\"") || line.contains("\"type\": \"user\""));
+            if !has_assistant && !has_tool_result && !has_user {
                 if cwd_primary.is_none()
                     && let Some(pos) = line.find("\"cwd\":\"")
                 {
@@ -267,38 +270,75 @@ impl SourceAdapter for ClaudeAdapter {
                         );
                     }
                 }
-            } else if entry_type == "user"
-                && let Some(content) = msg
+            } else if entry_type == "user" {
+                let mut saw_tool_result = false;
+                if let Some(content) = msg
                     .and_then(|m| m.get("content"))
                     .and_then(|v| v.as_array())
-            {
-                for blk in content {
-                    if blk.get("type").and_then(|v| v.as_str()) != Some("tool_result") {
-                        continue;
-                    }
-                    let Some(tool_id) = blk.get("tool_use_id").and_then(|v| v.as_str()) else {
-                        continue;
-                    };
-                    let (out_b, img_b) = blk
-                        .get("content")
-                        .map(measure_payload_bytes)
-                        .unwrap_or((0, 0));
-                    let is_err = blk
-                        .get("is_error")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    if let Some((t0, key)) = pending_tools.remove(tool_id)
-                        && let Some(tc) = tool_calls.get_mut(&key)
-                    {
-                        tc.output_bytes = tc.output_bytes.saturating_add(out_b);
-                        tc.image_bytes = tc.image_bytes.saturating_add(img_b);
-                        tc.est_injected_tokens =
-                            estimate_injected_tokens(tc.output_bytes, tc.image_bytes);
-                        tc.is_error = tc.is_error || is_err;
-                        if ts > 0 && t0 > 0 && ts >= t0 && (ts - t0) <= 1_800_000 {
-                            tc.duration_ms = Some((ts - t0) as u64);
+                {
+                    for blk in content {
+                        if blk.get("type").and_then(|v| v.as_str()) != Some("tool_result") {
+                            continue;
+                        }
+                        saw_tool_result = true;
+                        let Some(tool_id) = blk.get("tool_use_id").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let (out_b, img_b) = blk
+                            .get("content")
+                            .map(measure_payload_bytes)
+                            .unwrap_or((0, 0));
+                        let is_err = blk
+                            .get("is_error")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        if let Some((t0, key)) = pending_tools.remove(tool_id)
+                            && let Some(tc) = tool_calls.get_mut(&key)
+                        {
+                            tc.output_bytes = tc.output_bytes.saturating_add(out_b);
+                            tc.image_bytes = tc.image_bytes.saturating_add(img_b);
+                            tc.est_injected_tokens =
+                                estimate_injected_tokens(tc.output_bytes, tc.image_bytes);
+                            tc.is_error = tc.is_error || is_err;
+                            if ts > 0 && t0 > 0 && ts >= t0 && (ts - t0) <= 1_800_000 {
+                                tc.duration_ms = Some((ts - t0) as u64);
+                            }
+                        } else if let Some(tc) = tool_calls.get_mut(tool_id) {
+                            tc.output_bytes = tc.output_bytes.saturating_add(out_b);
+                            tc.image_bytes = tc.image_bytes.saturating_add(img_b);
+                            tc.est_injected_tokens =
+                                estimate_injected_tokens(tc.output_bytes, tc.image_bytes);
+                            tc.is_error = tc.is_error || is_err;
+                        } else if start_offset > 0 {
+                            // Cross-chunk `tool_result`: emit a partial update keyed by
+                            // `(session_key, call_id)` so `store/write.rs` merges it into
+                            // the existing `tool_calls` row without clobbering metadata.
+                            tool_calls.insert(
+                                tool_id.to_string(),
+                                ToolCallRecord {
+                                    session_key: session_key.clone(),
+                                    turn_id: String::new(),
+                                    call_id: tool_id.to_string(),
+                                    tool_name: String::new(),
+                                    category: String::new(),
+                                    timestamp_ms: ts,
+                                    duration_ms: None,
+                                    input_bytes: 0,
+                                    output_bytes: out_b,
+                                    image_bytes: img_b,
+                                    est_injected_tokens: estimate_injected_tokens(out_b, img_b),
+                                    is_error: is_err,
+                                    is_ci_poll: false,
+                                    is_ci_log: false,
+                                    is_sleep_wait: false,
+                                    git_commit_sha: None,
+                                },
+                            );
                         }
                     }
+                }
+                if !saw_tool_result && !is_subagent && is_claude_user_prompt(&obj) {
+                    user_prompts += 1;
                 }
             }
         }
@@ -348,7 +388,7 @@ impl SourceAdapter for ClaudeAdapter {
                 is_local_model: false,
                 raw_extra_json: None,
                 work_mode: None,
-                user_prompts: 0,
+                user_prompts,
             }]
         } else {
             Vec::new()
@@ -439,8 +479,35 @@ fn parse_claude_usage(usage: Option<&serde_json::Value>) -> TokenCounts {
     }
 }
 
-#[allow(dead_code)]
-fn _unused_pathbuf(_p: PathBuf) {}
+fn is_claude_user_prompt(obj: &serde_json::Value) -> bool {
+    if obj.get("isMeta").and_then(|v| v.as_bool()).unwrap_or(false)
+        || obj
+            .get("isSidechain")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    {
+        return false;
+    }
+    let Some(content) = obj.get("message").and_then(|m| m.get("content")) else {
+        return false;
+    };
+    match content {
+        serde_json::Value::String(s) => !s.trim().is_empty(),
+        serde_json::Value::Array(items) => {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|b| b.get("type").and_then(|v| v.as_str()) != Some("tool_result"))
+                && items.iter().any(|b| {
+                    matches!(
+                        b.get("type").and_then(|v| v.as_str()),
+                        Some("text") | Some("image")
+                    )
+                })
+        }
+        _ => false,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -531,5 +598,88 @@ mod tests {
             .unwrap();
         assert_eq!(b2.sessions[0].native_id, "sess-1");
         assert!(b2.turns[0].is_sidechain);
+    }
+
+    #[test]
+    fn incremental_append_emits_partial_tool_result_and_merges_in_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join(".claude/projects/-workspace-org-a-repo-a");
+        std::fs::create_dir_all(&proj).unwrap();
+        let log = proj.join("sess-inc.jsonl");
+        // Pad chunk 1 past the 4 KiB head-hash window so appending chunk 2 uses `start_offset > 0`.
+        let mut chunk1 = concat!(
+            "{\"type\":\"user\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"content\":\"run tests\"}}\n",
+            "{\"type\":\"user\",\"isMeta\":true,\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"content\":\"meta\"}}\n",
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"cwd\":\"/workspace/org-a/repo-a\",\"message\":{\"id\":\"m1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":100,\"output_tokens\":20},\"content\":[{\"type\":\"tool_use\",\"id\":\"tu-cross\",\"name\":\"Bash\",\"input\":{\"command\":\"cargo test\"}}]}}\n"
+        )
+        .to_string();
+        while chunk1.len() < 4200 {
+            chunk1.push_str("{\"type\":\"progress\",\"note\":\"padding past head hash window\"}\n");
+        }
+        std::fs::write(&log, &chunk1).unwrap();
+
+        let mut models = BTreeMap::new();
+        models.insert(
+            "model-a".into(),
+            ModelPrice {
+                input_per_m: Some(1.0),
+                output_per_m: Some(2.0),
+                ..Default::default()
+            },
+        );
+        let pricing = PricingResolver::from_models(models);
+        let ctx = AdapterContext {
+            device_id: "dev".into(),
+            local_home: "/workspace".into(),
+        };
+        let adapter = ClaudeAdapter;
+        let target = SourceTarget {
+            path: log.clone(),
+            extra_hint: None,
+        };
+        let mut store = burnlog_core::IndexStore::open_in_memory().unwrap();
+
+        let b1 = adapter
+            .parse_incremental(&target, None, &pricing, &ctx)
+            .unwrap()
+            .unwrap();
+        assert_eq!(b1.sessions[0].user_prompts, 1);
+        assert_eq!(b1.tool_calls[0].output_bytes, 0);
+        let cur1 = b1.cursor.clone().unwrap();
+        store.upsert_parse_batch(&b1).unwrap();
+
+        // Append chunk 2 with cross-chunk tool_result + second turn 10s later.
+        let chunk2 = concat!(
+            "{\"type\":\"user\",\"timestamp\":\"2026-01-01T00:00:05Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"tu-cross\",\"is_error\":true,\"content\":\"test failed\"}]}}\n",
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T00:00:11Z\",\"cwd\":\"/workspace/org-a/repo-a\",\"message\":{\"id\":\"m2\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":120,\"output_tokens\":30},\"content\":[]}}\n"
+        );
+        let mut combined = chunk1;
+        combined.push_str(chunk2);
+        std::fs::write(&log, combined).unwrap();
+
+        let b2 = adapter
+            .parse_incremental(&target, Some(&cur1), &pricing, &ctx)
+            .unwrap()
+            .unwrap();
+        assert_eq!(b2.tool_calls.len(), 1);
+        assert!(b2.tool_calls[0].tool_name.is_empty());
+        assert!(b2.tool_calls[0].is_error);
+        store.upsert_parse_batch(&b2).unwrap();
+        let sk = b1.sessions[0].session_key.clone();
+        store
+            .recompute_session_rollups(std::slice::from_ref(&sk))
+            .unwrap();
+
+        let tcs = store.list_tool_calls_for_session(&sk).unwrap();
+        assert_eq!(tcs.len(), 1);
+        assert_eq!(tcs[0].turn_id, "m1");
+        assert_eq!(tcs[0].tool_name, "Bash");
+        assert_eq!(tcs[0].category, "build_and_test");
+        assert_eq!(tcs[0].output_bytes, "test failed".len() as u64);
+        assert!(tcs[0].is_error);
+        assert_eq!(tcs[0].duration_ms, Some(4000));
+
+        let sessions = store.list_sessions(Some("dev")).unwrap();
+        assert_eq!(sessions[0].duration_active_ms, 10_000);
     }
 }

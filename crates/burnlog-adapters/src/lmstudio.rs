@@ -13,7 +13,7 @@ use walkdir::WalkDir;
 use crate::classify::{normalize_model, parse_timestamp_ms};
 use crate::{AdapterContext, SourceAdapter, SourceTarget, check_file_cursor};
 
-pub const PARSER_VERSION: u32 = 1;
+pub const PARSER_VERSION: u32 = 2;
 
 pub struct LmStudioAdapter;
 
@@ -79,6 +79,29 @@ impl SourceAdapter for LmStudioAdapter {
             .max(parse_timestamp_ms(doc.get("userLastMessagedAt")))
             .max(started_at_ms);
         let total_toks = doc.get("tokenCount").and_then(|v| v.as_u64()).unwrap_or(0);
+        let user_prompts = doc
+            .get("messages")
+            .and_then(|v| v.as_array())
+            .map(|msgs| {
+                msgs.iter()
+                    .filter(|m| {
+                        if let Some(r) = m.get("role").and_then(|v| v.as_str()) {
+                            return r == "user";
+                        }
+                        let idx = m
+                            .get("currentlySelected")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0) as usize;
+                        m.get("versions")
+                            .and_then(|v| v.as_array())
+                            .and_then(|vs| vs.get(idx))
+                            .and_then(|ver| ver.get("role"))
+                            .and_then(|v| v.as_str())
+                            == Some("user")
+                    })
+                    .count() as u64
+            })
+            .unwrap_or(0);
         let model = normalize_model(doc.get("lastUsedModel").and_then(|m| {
             m.as_str()
                 .or_else(|| m.get("indexedModelIdentifier").and_then(|v| v.as_str()))
@@ -125,7 +148,7 @@ impl SourceAdapter for LmStudioAdapter {
             is_local_model: true,
             raw_extra_json: None,
             work_mode: None,
-            user_prompts: 0,
+            user_prompts,
         }];
 
         Ok(Some(ParseBatch {
@@ -147,5 +170,65 @@ impl SourceAdapter for LmStudioAdapter {
                 Vec::new()
             },
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn discovers_and_parses_local_conversation_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let conv_dir = dir.path().join(".lmstudio/conversations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        std::fs::write(
+            conv_dir.join("local-1.conversation.json"),
+            r#"{
+                "createdAt": 1700000000000,
+                "assistantLastMessagedAt": 1700000020000,
+                "tokenCount": 1234,
+                "lastUsedModel": { "indexedModelIdentifier": "local/qwen-test" },
+                "messages": [
+                    { "role": "user", "content": "hi" },
+                    { "role": "assistant", "content": "hello" },
+                    { "currentlySelected": 0, "versions": [{ "role": "user" }] }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let roots = DiscoveryRoots::under(dir.path());
+        let adapter = LmStudioAdapter;
+        let targets = adapter.discover(&roots).unwrap();
+        assert_eq!(targets.len(), 1);
+        let pricing = PricingResolver::from_models(BTreeMap::new());
+        let ctx = AdapterContext {
+            device_id: "dev".into(),
+            local_home: "/workspace".into(),
+        };
+
+        let b = adapter
+            .parse_incremental(&targets[0], None, &pricing, &ctx)
+            .unwrap()
+            .unwrap();
+        assert_eq!(b.sessions.len(), 1);
+        assert!(b.sessions[0].is_local_model);
+        assert_eq!(b.sessions[0].total_cost_usd, 0.0);
+        assert_eq!(b.sessions[0].user_prompts, 2);
+        assert_eq!(b.sessions[0].started_at_ms, 1_700_000_000_000);
+        assert_eq!(b.sessions[0].ended_at_ms, 1_700_000_020_000);
+        assert_eq!(b.turns.len(), 1);
+        assert_eq!(b.turns[0].model, "local/qwen-test");
+        assert_eq!(b.turns[0].tokens.input, 1234);
+
+        let cur = b.cursor.unwrap();
+        assert!(
+            adapter
+                .parse_incremental(&targets[0], Some(&cur), &pricing, &ctx)
+                .unwrap()
+                .is_none()
+        );
     }
 }

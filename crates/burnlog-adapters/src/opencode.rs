@@ -8,7 +8,7 @@ use burnlog_core::{
 use burnlog_pricing::PricingResolver;
 
 use crate::classify::normalize_model;
-use crate::{AdapterContext, SourceAdapter, SourceTarget, check_file_cursor};
+use crate::{AdapterContext, SourceAdapter, SourceTarget, check_sqlite_cursor};
 
 pub const PARSER_VERSION: u32 = 1;
 
@@ -38,7 +38,7 @@ impl SourceAdapter for OpencodeAdapter {
         pricing: &PricingResolver,
         ctx: &AdapterContext,
     ) -> Result<Option<ParseBatch>> {
-        let Some(state) = check_file_cursor(self.id(), &target.path, cursor, PARSER_VERSION)?
+        let Some(state) = check_sqlite_cursor(self.id(), &target.path, cursor, PARSER_VERSION)?
         else {
             return Ok(None);
         };
@@ -201,5 +201,64 @@ mod tests {
         );
         assert_eq!(parse_opencode_model(Some("model-b")), "model-b");
         assert_eq!(parse_opencode_model(Some("")), "unknown");
+    }
+
+    #[test]
+    fn parses_session_v2_and_detects_wal_sibling_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let oc_dir = dir.path().join(".local/share/opencode");
+        std::fs::create_dir_all(&oc_dir).unwrap();
+        let db = oc_dir.join("opencode.db");
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE session_v2 (
+                    id TEXT, directory TEXT, parent_id TEXT, model TEXT, cost REAL,
+                    tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER,
+                    tokens_cache_read INTEGER, tokens_cache_write INTEGER,
+                    time_created INTEGER, time_updated INTEGER
+                );
+                INSERT INTO session_v2 VALUES (
+                    'oc-1', '/workspace/org-a/repo-a', NULL, 'model-a', 0.25,
+                    1000, 200, 50, 300, 0, 1700000000000, 1700000010000
+                );",
+            )
+            .unwrap();
+        }
+
+        let roots = DiscoveryRoots::under(dir.path());
+        let adapter = OpencodeAdapter;
+        let targets = adapter.discover(&roots).unwrap();
+        assert_eq!(targets.len(), 1);
+        let pricing = PricingResolver::from_models(std::collections::BTreeMap::new());
+        let ctx = AdapterContext {
+            device_id: "dev".into(),
+            local_home: "/workspace".into(),
+        };
+
+        let b1 = adapter
+            .parse_incremental(&targets[0], None, &pricing, &ctx)
+            .unwrap()
+            .unwrap();
+        assert_eq!(b1.sessions.len(), 1);
+        assert_eq!(b1.turns.len(), 1);
+        assert!((b1.turns[0].cost_usd - 0.25).abs() < 1e-9);
+        let cur = b1.cursor.unwrap();
+        assert!(
+            adapter
+                .parse_incremental(&targets[0], Some(&cur), &pricing, &ctx)
+                .unwrap()
+                .is_none()
+        );
+
+        std::fs::write(oc_dir.join("opencode.db-wal"), vec![2u8; 2048]).unwrap();
+        let b2 = adapter
+            .parse_incremental(&targets[0], Some(&cur), &pricing, &ctx)
+            .unwrap();
+        assert!(b2.is_some());
+        assert_eq!(
+            b2.unwrap().cursor.unwrap().size_bytes,
+            cur.size_bytes + 2048
+        );
     }
 }

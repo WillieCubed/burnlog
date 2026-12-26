@@ -55,28 +55,31 @@ impl<'a> Iterator for ProtoIter<'a> {
         match wire_type {
             0 => Some((field_num, WireField::Varint(self.read_varint()?))),
             1 => {
-                if self.pos + 8 > self.buf.len() {
+                let end = self.pos.checked_add(8)?;
+                if end > self.buf.len() {
                     return None;
                 }
-                let arr: [u8; 8] = self.buf[self.pos..self.pos + 8].try_into().ok()?;
-                self.pos += 8;
+                let arr: [u8; 8] = self.buf[self.pos..end].try_into().ok()?;
+                self.pos = end;
                 Some((field_num, WireField::Fixed64(u64::from_le_bytes(arr))))
             }
             2 => {
-                let len = self.read_varint()? as usize;
-                if self.pos + len > self.buf.len() {
+                let len = usize::try_from(self.read_varint()?).ok()?;
+                let end = self.pos.checked_add(len)?;
+                if end > self.buf.len() {
                     return None;
                 }
-                let slice = &self.buf[self.pos..self.pos + len];
-                self.pos += len;
+                let slice = &self.buf[self.pos..end];
+                self.pos = end;
                 Some((field_num, WireField::Bytes(slice)))
             }
             5 => {
-                if self.pos + 4 > self.buf.len() {
+                let end = self.pos.checked_add(4)?;
+                if end > self.buf.len() {
                     return None;
                 }
-                let arr: [u8; 4] = self.buf[self.pos..self.pos + 4].try_into().ok()?;
-                self.pos += 4;
+                let arr: [u8; 4] = self.buf[self.pos..end].try_into().ok()?;
+                self.pos = end;
                 Some((field_num, WireField::Fixed32(u32::from_le_bytes(arr))))
             }
             _ => None,
@@ -300,5 +303,22 @@ mod tests {
         assert_eq!(parsed.model.as_deref(), Some("model-a"));
         assert_eq!(parsed.request_id.as_deref(), Some("req-abc-1"));
         assert_eq!(parsed.duration_ms, Some(2500));
+    }
+
+    #[test]
+    fn rejects_overflowing_length_and_truncated_fixed_fields() {
+        // Field 1, wire type 2 (bytes), length = u64::MAX (ten varint bytes).
+        let mut overflow_len = vec![0x0a];
+        overflow_len.extend_from_slice(&[0xff; 9]);
+        overflow_len.push(0x01);
+        assert!(ProtoIter::new(&overflow_len).next().is_none());
+
+        // Field 1, wire type 1 (fixed64) with only 4 bytes available.
+        let truncated_f64 = [0x09, 1, 2, 3, 4];
+        assert!(ProtoIter::new(&truncated_f64).next().is_none());
+
+        // Field 1, wire type 5 (fixed32) with only 2 bytes available.
+        let truncated_f32 = [0x0d, 1, 2];
+        assert!(ProtoIter::new(&truncated_f32).next().is_none());
     }
 }

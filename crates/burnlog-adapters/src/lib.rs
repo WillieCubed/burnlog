@@ -69,12 +69,7 @@ pub fn check_file_cursor(
         Err(_) => return Ok(None),
     };
     let size_bytes = meta.len();
-    let mtime_ns = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos() as i64)
-        .unwrap_or(0);
+    let mtime_ns = meta_mtime_ns(&meta);
 
     if let Some(cur) = cursor
         && cur.parser_version == parser_version
@@ -105,6 +100,56 @@ pub fn check_file_cursor(
     }))
 }
 
+fn meta_mtime_ns(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or(0)
+}
+
+fn wal_sibling_path(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push("-wal");
+    PathBuf::from(os)
+}
+
+/// Check SQLite DB metadata including its `-wal` sibling so WAL-mode writes trigger
+/// reparsing before a checkpoint updates the main database file.
+pub fn check_sqlite_cursor(
+    _source: &str,
+    path: &Path,
+    cursor: Option<&FileCursor>,
+    parser_version: u32,
+) -> Result<Option<FileCheck>> {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => return Ok(None),
+    };
+    let mut size_bytes = meta.len();
+    let mut mtime_ns = meta_mtime_ns(&meta);
+    if let Ok(wal_meta) = std::fs::metadata(wal_sibling_path(path)) {
+        size_bytes = size_bytes.saturating_add(wal_meta.len());
+        mtime_ns = mtime_ns.max(meta_mtime_ns(&wal_meta));
+    }
+
+    if let Some(cur) = cursor
+        && cur.parser_version == parser_version
+        && cur.size_bytes == size_bytes
+        && cur.mtime_ns == mtime_ns
+    {
+        return Ok(None);
+    }
+
+    let head = blake3_head(path)?;
+    Ok(Some(FileCheck {
+        size_bytes,
+        mtime_ns,
+        blake3_head: head,
+        append_from: 0,
+    }))
+}
+
 fn blake3_head(path: &Path) -> Result<[u8; 32]> {
     let mut file = File::open(path)?;
     let mut buf = [0u8; 4096];
@@ -131,6 +176,7 @@ pub fn open_buffered_reader(path: &Path, offset: u64) -> Result<Box<dyn std::io:
 pub struct IndexStats {
     pub files_discovered: usize,
     pub files_updated: usize,
+    pub files_errored: usize,
     pub sessions_touched: usize,
     pub turns_written: usize,
     pub tool_calls_written: usize,
@@ -157,14 +203,24 @@ pub fn run_indexer(
     pricing: &PricingResolver,
     ctx: &AdapterContext,
 ) -> Result<IndexStats> {
+    let adapters = default_adapters();
+    run_indexer_with_adapters(store, roots, pricing, ctx, &adapters)
+}
+
+fn run_indexer_with_adapters(
+    store: &mut IndexStore,
+    roots: &DiscoveryRoots,
+    pricing: &PricingResolver,
+    ctx: &AdapterContext,
+    adapters: &[Box<dyn SourceAdapter>],
+) -> Result<IndexStats> {
     let t0 = Instant::now();
     let profile = std::env::var("BURNLOG_PROFILE").is_ok();
     let only = std::env::var("BURNLOG_ADAPTER").ok();
-    let adapters = default_adapters();
     let mut stats = IndexStats::default();
     let mut touched_sessions = std::collections::HashSet::new();
 
-    for adapter in &adapters {
+    for adapter in adapters {
         if let Some(ref f) = only
             && f != adapter.id()
         {
@@ -185,6 +241,7 @@ pub fn run_indexer(
             });
         }
         let parse_t0 = Instant::now();
+        let errored = std::sync::atomic::AtomicUsize::new(0);
         let batches: Vec<ParseBatch> = targets
             .par_iter()
             .filter_map(|target| {
@@ -192,10 +249,21 @@ pub fn run_indexer(
                 let cur = cursors.get(key.as_ref());
                 match adapter.parse_incremental(target, cur, pricing, ctx) {
                     Ok(Some(b)) => Some(b),
-                    Ok(None) | Err(_) => None,
+                    Ok(None) => None,
+                    Err(err) => {
+                        errored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        eprintln!(
+                            "[warn] {} failed to parse {}: {err:#}",
+                            adapter.id(),
+                            target.path.display()
+                        );
+                        None
+                    }
                 }
             })
             .collect();
+        let err_count = errored.into_inner();
+        stats.files_errored += err_count;
         let parse_ms = parse_t0.elapsed().as_millis();
 
         let write_t0 = Instant::now();
@@ -212,10 +280,11 @@ pub fn run_indexer(
         }
         if profile {
             eprintln!(
-                "[profile] {:<12} files={:>6} updated={:>6} parse={}ms write={}ms total={}ms",
+                "[profile] {:<12} files={:>6} updated={:>6} errored={:>4} parse={}ms write={}ms total={}ms",
                 adapter.id(),
                 targets.len(),
                 batches.len(),
+                err_count,
                 parse_ms,
                 write_t0.elapsed().as_millis(),
                 a0.elapsed().as_millis()
@@ -230,4 +299,171 @@ pub fn run_indexer(
     }
     stats.elapsed_ms = t0.elapsed().as_millis() as u64;
     Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burnlog_core::{SessionRecord, TokenCounts, TurnRecord, make_session_key};
+    use burnlog_pricing::ModelPrice;
+    use std::collections::BTreeMap;
+
+    struct FailingAdapter;
+
+    impl SourceAdapter for FailingAdapter {
+        fn id(&self) -> &'static str {
+            "failing-mock"
+        }
+
+        fn discover(&self, roots: &DiscoveryRoots) -> Result<Vec<SourceTarget>> {
+            Ok(vec![SourceTarget {
+                path: roots.home.join("broken.jsonl"),
+                extra_hint: None,
+            }])
+        }
+
+        fn parse_incremental(
+            &self,
+            _target: &SourceTarget,
+            _cursor: Option<&FileCursor>,
+            _pricing: &PricingResolver,
+            _ctx: &AdapterContext,
+        ) -> Result<Option<ParseBatch>> {
+            anyhow::bail!("simulated parse failure")
+        }
+    }
+
+    struct SingleSessionAdapter;
+
+    impl SourceAdapter for SingleSessionAdapter {
+        fn id(&self) -> &'static str {
+            "single-mock"
+        }
+
+        fn discover(&self, roots: &DiscoveryRoots) -> Result<Vec<SourceTarget>> {
+            Ok(vec![SourceTarget {
+                path: roots.home.join("ok.jsonl"),
+                extra_hint: None,
+            }])
+        }
+
+        fn parse_incremental(
+            &self,
+            target: &SourceTarget,
+            cursor: Option<&FileCursor>,
+            _pricing: &PricingResolver,
+            ctx: &AdapterContext,
+        ) -> Result<Option<ParseBatch>> {
+            if cursor.is_some() {
+                return Ok(None);
+            }
+            let sk = make_session_key(&ctx.device_id, "single-mock", "s1");
+            Ok(Some(ParseBatch {
+                cursor: Some(FileCursor {
+                    source: self.id().to_string(),
+                    path: target.path.to_string_lossy().to_string(),
+                    size_bytes: 10,
+                    mtime_ns: 100,
+                    byte_offset: 10,
+                    parser_version: 1,
+                    blake3_head: [0u8; 32],
+                }),
+                sessions: vec![SessionRecord {
+                    session_key: sk.clone(),
+                    device_id: ctx.device_id.clone(),
+                    source: "single-mock".into(),
+                    native_id: "s1".into(),
+                    parent_session_key: None,
+                    title_redacted: None,
+                    cwd_primary: None,
+                    org: None,
+                    project: None,
+                    repo: None,
+                    started_at_ms: 1000,
+                    ended_at_ms: 1000,
+                    duration_active_ms: 0,
+                    total_cost_usd: 0.5,
+                    is_local_model: false,
+                    raw_extra_json: None,
+                    work_mode: None,
+                    user_prompts: 1,
+                }],
+                turns: vec![TurnRecord {
+                    session_key: sk,
+                    turn_id: "t1".into(),
+                    parent_turn_id: None,
+                    model: "model-a".into(),
+                    timestamp_ms: 1000,
+                    cwd: None,
+                    tokens: TokenCounts {
+                        input: 10,
+                        output: 5,
+                        ..Default::default()
+                    },
+                    cost_usd: 0.5,
+                    is_unpriced: false,
+                    duration_ms: None,
+                    is_sidechain: false,
+                    request_key: None,
+                }],
+                tool_calls: Vec::new(),
+                replace_sessions: Vec::new(),
+            }))
+        }
+    }
+
+    #[test]
+    fn run_indexer_indexes_files_and_skips_unchanged_on_second_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let lm_dir = dir.path().join(".lmstudio/conversations");
+        std::fs::create_dir_all(&lm_dir).unwrap();
+        std::fs::write(
+            lm_dir.join("chat-1.conversation.json"),
+            r#"{"createdAt":1700000000000,"assistantLastMessagedAt":1700000005000,"tokenCount":500,"lastUsedModel":{"indexedModelIdentifier":"local-m1"},"messages":[{"role":"user"}]}"#,
+        )
+        .unwrap();
+
+        let roots = DiscoveryRoots::under(dir.path());
+        let mut store = IndexStore::open_in_memory().unwrap();
+        let pricing = PricingResolver::from_models(BTreeMap::<String, ModelPrice>::new());
+        let ctx = AdapterContext {
+            device_id: "dev".into(),
+            local_home: dir.path().to_string_lossy().to_string(),
+        };
+
+        let first = run_indexer(&mut store, &roots, &pricing, &ctx).unwrap();
+        assert_eq!(first.files_discovered, 1);
+        assert_eq!(first.files_updated, 1);
+        assert_eq!(first.files_errored, 0);
+        assert_eq!(first.sessions_touched, 1);
+        assert_eq!(first.turns_written, 1);
+
+        let second = run_indexer(&mut store, &roots, &pricing, &ctx).unwrap();
+        assert_eq!(second.files_discovered, 1);
+        assert_eq!(second.files_updated, 0);
+        assert_eq!(second.files_errored, 0);
+        assert_eq!(second.sessions_touched, 0);
+    }
+
+    #[test]
+    fn run_indexer_tracks_adapter_errors_without_dropping_other_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = DiscoveryRoots::under(dir.path());
+        let mut store = IndexStore::open_in_memory().unwrap();
+        let pricing = PricingResolver::from_models(BTreeMap::new());
+        let ctx = AdapterContext {
+            device_id: "dev".into(),
+            local_home: dir.path().to_string_lossy().to_string(),
+        };
+        let adapters: Vec<Box<dyn SourceAdapter>> =
+            vec![Box::new(FailingAdapter), Box::new(SingleSessionAdapter)];
+
+        let stats =
+            run_indexer_with_adapters(&mut store, &roots, &pricing, &ctx, &adapters).unwrap();
+        assert_eq!(stats.files_discovered, 2);
+        assert_eq!(stats.files_updated, 1);
+        assert_eq!(stats.files_errored, 1);
+        assert_eq!(stats.sessions_touched, 1);
+        assert_eq!(stats.turns_written, 1);
+    }
 }
