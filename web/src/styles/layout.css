@@ -532,17 +532,12 @@
   align-items: stretch;
 }
 
-.two-col-even {
-  display: grid;
-  grid-template-columns: 1.15fr 0.85fr;
-  gap: var(--wc-space-group);
-  align-items: stretch;
+.two-col-next {
   margin-top: var(--wc-space-group);
 }
 
 @media (max-width: 900px) {
-  .two-col,
-  .two-col-even {
+  .two-col {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -188,140 +188,138 @@ export function OverviewView({
         </div>
       </div>
 
-      {(sunburstOrgs.length > 0 || tokenMix.total > 0) && (
-        <div class="two-col-even">
-          <div class="card">
-            <div class="panel-head">
-              <h2 class="panel-title">Spend map</h2>
-              <button
-                type="button"
-                class="icon-btn icon-btn-sm"
-                aria-label="Expand spend map"
-                title="Expand spend map"
-                onClick={onExpandSpendMap}
-              >
-                <IconMaximize size={15} />
-              </button>
-            </div>
-            {sunburstOrgs.length > 0 ? (
-              <SunburstChart
-                orgs={sunburstOrgs}
-                total={data.total_cost_usd}
-                onSelect={onDrillProject}
-              />
-            ) : (
-              <div class="empty-state">No attributed project spend yet.</div>
-            )}
-          </div>
-          <div class="card">
-            <h2 class="panel-title">Token mix</h2>
-            {tokenMix.total > 0 ? (
-              <>
-                <div class="token-mix-hero">
-                  <span class="token-mix-total">{fmtTok(tokenMix.total)}</span>
-                  <span class="token-mix-unit">tokens</span>
-                </div>
-                <div class="stack-bar">
-                  {tokenMix.buckets.map((b) => (
-                    <div
-                      key={b.label}
-                      style={`width:${Math.max(0.6, (b.value / tokenMix.total) * 100)}%; background:${b.color};`}
-                      title={`${b.label}: ${fmtTok(b.value)} (${((b.value / tokenMix.total) * 100).toFixed(1)}%)`}
-                    />
-                  ))}
-                </div>
-                <div class="stack-axis" aria-hidden="true">
-                  <span>0%</span>
-                  <span>25%</span>
-                  <span>50%</span>
-                  <span>75%</span>
-                  <span>100%</span>
-                </div>
-                <div class="token-mix-rows">
-                  {tokenMix.buckets.map((b) => {
-                    const pct = (b.value / tokenMix.total) * 100;
-                    return (
-                      <div class="token-mix-row" key={b.label}>
-                        <span class="swatch" style={`background:${b.color};`} />
-                        <span class="token-mix-label">{b.label}</span>
-                        <div class="meter">
-                          <div
-                            class="meter-fill"
-                            style={`width:${Math.max(1, pct)}%; background:${b.color};`}
-                          />
-                        </div>
-                        <span class="token-mix-val">{fmtTok(b.value)}</span>
-                        <span class="token-mix-pct">{pct.toFixed(1)}%</span>
-                      </div>
-                    );
-                  })}
-                </div>
-                {insights && (() => {
-                  const cache = insights.cache;
-                  const sub = insights.subagent;
-                  const promptTokens =
-                    cache.input_tokens +
-                    cache.cache_read_tokens +
-                    cache.cache_write_5m_tokens +
-                    cache.cache_write_1h_tokens;
-                  const savingsBody =
-                    cache.est_cache_write_penalty_usd > 0
-                      ? `What reusing prompts saved. Storing them added about ${fmtUsd(cache.est_cache_write_penalty_usd)}.`
-                      : "What reusing prompts saved.";
+      <div class="two-col two-col-next">
+        <ModelBreakdown insights={insights} />
+        <div class="card">
+          <h2 class="panel-title">Token mix</h2>
+          {tokenMix.total > 0 ? (
+            <>
+              <div class="token-mix-hero">
+                <span class="token-mix-total">{fmtTok(tokenMix.total)}</span>
+                <span class="token-mix-unit">tokens</span>
+              </div>
+              <div class="stack-bar">
+                {tokenMix.buckets.map((b) => (
+                  <div
+                    key={b.label}
+                    style={`width:${Math.max(0.6, (b.value / tokenMix.total) * 100)}%; background:${b.color};`}
+                    title={`${b.label}: ${fmtTok(b.value)} (${((b.value / tokenMix.total) * 100).toFixed(1)}%)`}
+                  />
+                ))}
+              </div>
+              <div class="stack-axis" aria-hidden="true">
+                <span>0%</span>
+                <span>25%</span>
+                <span>50%</span>
+                <span>75%</span>
+                <span>100%</span>
+              </div>
+              <div class="token-mix-rows">
+                {tokenMix.buckets.map((b) => {
+                  const pct = (b.value / tokenMix.total) * 100;
                   return (
-                    <div class="token-mix-metrics">
-                      <div class="token-mix-metric">
-                        <span class="token-mix-metric-label">
-                          <span>Cache hit rate</span>
-                          <RichTooltip
-                            title="Cache hit rate"
-                            body={
-                              promptTokens > 0
-                                ? "How much of your prompts was reused at a discount."
-                                : "No prompt tokens recorded in this filter."
-                            }
-                          />
-                        </span>
-                        <strong class="token-mix-metric-value">
-                          {cache.cache_hit_rate_pct.toFixed(1)}%
-                        </strong>
+                    <div class="token-mix-row" key={b.label}>
+                      <span class="swatch" style={`background:${b.color};`} />
+                      <span class="token-mix-label">{b.label}</span>
+                      <div class="meter">
+                        <div
+                          class="meter-fill"
+                          style={`width:${Math.max(1, pct)}%; background:${b.color};`}
+                        />
                       </div>
-                      <div class="token-mix-metric">
-                        <span class="token-mix-metric-label">
-                          <span>Est. cache savings</span>
-                          <RichTooltip title="Estimated cache savings" body={savingsBody} />
-                        </span>
-                        <strong class="token-mix-metric-value">
-                          {fmtUsd(cache.est_cache_savings_usd)}
-                        </strong>
-                      </div>
-                      {sub.subagent_share_pct > 0 && (
-                        <div class="token-mix-metric">
-                          <span class="token-mix-metric-label">
-                            <span>Subagent share</span>
-                            <RichTooltip
-                              title="Subagent spend share"
-                              body={`Subagents cost ${fmtUsd(sub.subagent_cost_usd)} across ${fmtNum(sub.subagent_sessions)} sessions.`}
-                            />
-                          </span>
-                          <strong class="token-mix-metric-value">
-                            {sub.subagent_share_pct.toFixed(1)}%
-                          </strong>
-                        </div>
-                      )}
+                      <span class="token-mix-val">{fmtTok(b.value)}</span>
+                      <span class="token-mix-pct">{pct.toFixed(1)}%</span>
                     </div>
                   );
-                })()}
-              </>
-            ) : (
-              <div class="empty-state">No token breakdown available.</div>
-            )}
-          </div>
+                })}
+              </div>
+              {insights && (() => {
+                const cache = insights.cache;
+                const sub = insights.subagent;
+                const promptTokens =
+                  cache.input_tokens +
+                  cache.cache_read_tokens +
+                  cache.cache_write_5m_tokens +
+                  cache.cache_write_1h_tokens;
+                const savingsBody =
+                  cache.est_cache_write_penalty_usd > 0
+                    ? `What reusing prompts saved. Storing them added about ${fmtUsd(cache.est_cache_write_penalty_usd)}.`
+                    : "What reusing prompts saved.";
+                return (
+                  <div class="token-mix-metrics">
+                    <div class="token-mix-metric">
+                      <span class="token-mix-metric-label">
+                        <span>Cache hit rate</span>
+                        <RichTooltip
+                          title="Cache hit rate"
+                          body={
+                            promptTokens > 0
+                              ? "How much of your prompts was reused at a discount."
+                              : "No prompt tokens recorded in this filter."
+                          }
+                        />
+                      </span>
+                      <strong class="token-mix-metric-value">
+                        {cache.cache_hit_rate_pct.toFixed(1)}%
+                      </strong>
+                    </div>
+                    <div class="token-mix-metric">
+                      <span class="token-mix-metric-label">
+                        <span>Est. cache savings</span>
+                        <RichTooltip title="Estimated cache savings" body={savingsBody} />
+                      </span>
+                      <strong class="token-mix-metric-value">
+                        {fmtUsd(cache.est_cache_savings_usd)}
+                      </strong>
+                    </div>
+                    {sub.subagent_share_pct > 0 && (
+                      <div class="token-mix-metric">
+                        <span class="token-mix-metric-label">
+                          <span>Subagent share</span>
+                          <RichTooltip
+                            title="Subagent spend share"
+                            body={`Subagents cost ${fmtUsd(sub.subagent_cost_usd)} across ${fmtNum(sub.subagent_sessions)} sessions.`}
+                          />
+                        </span>
+                        <strong class="token-mix-metric-value">
+                          {sub.subagent_share_pct.toFixed(1)}%
+                        </strong>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </>
+          ) : (
+            <div class="empty-state">No token breakdown available.</div>
+          )}
         </div>
-      )}
+      </div>
 
-      <div class="overview-insights-grid">
-        <ModelBreakdown insights={insights} />
+      <div class="two-col two-col-next">
+        <div class="card">
+          <div class="panel-head">
+            <h2 class="panel-title">Spend map</h2>
+            <button
+              type="button"
+              class="icon-btn icon-btn-sm"
+              aria-label="Expand spend map"
+              title="Expand spend map"
+              onClick={onExpandSpendMap}
+            >
+              <IconMaximize size={15} />
+            </button>
+          </div>
+          {sunburstOrgs.length > 0 ? (
+            <SunburstChart
+              orgs={sunburstOrgs}
+              total={data.total_cost_usd}
+              onSelect={onDrillProject}
+            />
+          ) : (
+            <div class="empty-state">No attributed project spend yet.</div>
+          )}
+        </div>
         <ActivityHeatmap insights={insights} />
       </div>
     </>
