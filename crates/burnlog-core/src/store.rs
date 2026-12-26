@@ -586,6 +586,24 @@ impl IndexStore {
         Ok(())
     }
 
+    /// Load previously discovered commit SHA to GitHub PR number mappings from `git_outcomes`.
+    pub fn load_cached_pr_numbers(&self) -> Result<std::collections::HashMap<String, u64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT commit_sha, pr_number FROM git_outcomes WHERE pr_number IS NOT NULL",
+        )?;
+        let mut out = std::collections::HashMap::new();
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (sha, pr) = row?;
+            if pr > 0 {
+                out.insert(sha, pr as u64);
+            }
+        }
+        Ok(out)
+    }
+
     /// Fetch session records (optionally filtered by `device_id`).
     pub fn list_sessions(&self, device_filter: Option<&str>) -> Result<Vec<SessionRecord>> {
         let sql = if device_filter.is_some() {
