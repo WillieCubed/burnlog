@@ -1,34 +1,147 @@
 //! Embedded local web UI served over axum bound strictly to 127.0.0.1.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::SystemTime;
 
-use anyhow::Result;
-use axum::extract::{Path, Query, State};
+use anyhow::{Result, anyhow};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use burnlog_adapters::{AdapterContext, run_indexer};
+use burnlog_adapters::{AdapterContext, IndexStats, run_indexer};
 use burnlog_analytics::{
-    QueryFilter, SessionsQuery, query_audit, query_bloat, query_hours, query_report, query_roi,
-    query_rollup, query_sessions_page, query_tools,
+    AttributionReport, QueryFilter, SessionsQuery, query_audit, query_bloat, query_hours,
+    query_report, query_roi, query_rollup, query_sessions_page, query_tools,
 };
 use burnlog_attribution::ManifestResolver;
-use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, ProjectsManifest};
+use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, ProjectsManifest, config_dir};
 use burnlog_pricing::PricingResolver;
 use rust_embed::Embed;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 
 #[derive(Embed)]
 #[folder = "dist/"]
 struct Assets;
 
+struct CachedResolver {
+    resolver: Arc<ManifestResolver>,
+    manifest_path: Option<PathBuf>,
+    manifest_mtime: Option<SystemTime>,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub cfg: BurnlogConfig,
     pub manifest_path: Option<PathBuf>,
+    resolver_cache: Arc<RwLock<Option<CachedResolver>>>,
+    pricing_cache: Arc<RwLock<Option<Arc<PricingResolver>>>>,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl AppState {
+    pub fn new(cfg: BurnlogConfig, manifest_path: Option<PathBuf>) -> Self {
+        Self {
+            cfg,
+            manifest_path,
+            resolver_cache: Arc::new(RwLock::new(None)),
+            pricing_cache: Arc::new(RwLock::new(None)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    fn effective_manifest_path(&self) -> Option<PathBuf> {
+        if let Some(ref p) = self.manifest_path {
+            Some(p.clone())
+        } else {
+            find_default_manifest_path()
+        }
+    }
+
+    fn get_resolver(&self) -> Result<Arc<ManifestResolver>> {
+        let current_path = self.effective_manifest_path();
+        let current_mtime = current_path.as_deref().and_then(file_mtime);
+        {
+            let guard = self
+                .resolver_cache
+                .read()
+                .map_err(|_| anyhow!("manifest resolver cache lock poisoned"))?;
+            if let Some(ref cached) = *guard
+                && cached.manifest_path == current_path
+                && cached.manifest_mtime == current_mtime
+            {
+                return Ok(Arc::clone(&cached.resolver));
+            }
+        }
+        self.reload_resolver()
+    }
+
+    fn reload_resolver(&self) -> Result<Arc<ManifestResolver>> {
+        let current_path = self.effective_manifest_path();
+        let current_mtime = current_path.as_deref().and_then(file_mtime);
+        let mut resolver = if let Some(ref p) = self.manifest_path {
+            ManifestResolver::from_path(p)?
+        } else {
+            ManifestResolver::load_default()
+                .unwrap_or_else(|| ManifestResolver::new(ProjectsManifest::default()))
+        };
+        resolver.discover_local_git_remotes();
+        let resolver = Arc::new(resolver);
+        let mut guard = self
+            .resolver_cache
+            .write()
+            .map_err(|_| anyhow!("manifest resolver cache lock poisoned"))?;
+        *guard = Some(CachedResolver {
+            resolver: Arc::clone(&resolver),
+            manifest_path: current_path,
+            manifest_mtime: current_mtime,
+        });
+        Ok(resolver)
+    }
+
+    fn get_pricing(&self) -> Result<Arc<PricingResolver>> {
+        {
+            let guard = self
+                .pricing_cache
+                .read()
+                .map_err(|_| anyhow!("pricing resolver cache lock poisoned"))?;
+            if let Some(ref pricing) = *guard {
+                return Ok(Arc::clone(pricing));
+            }
+        }
+        self.reload_pricing()
+    }
+
+    fn reload_pricing(&self) -> Result<Arc<PricingResolver>> {
+        let pricing = Arc::new(PricingResolver::load_default()?);
+        let mut guard = self
+            .pricing_cache
+            .write()
+            .map_err(|_| anyhow!("pricing resolver cache lock poisoned"))?;
+        *guard = Some(Arc::clone(&pricing));
+        Ok(pricing)
+    }
+}
+
+fn find_default_manifest_path() -> Option<PathBuf> {
+    let base = burnlog_core::local_home();
+    let candidates = [
+        config_dir().join("projects.toml"),
+        PathBuf::from(&base)
+            .join(".config")
+            .join("token-cost")
+            .join("projects.toml"),
+        PathBuf::from("projects.toml"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok().and_then(|m| m.modified().ok())
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -60,12 +173,20 @@ impl ApiFilter {
     }
 }
 
+#[derive(Debug, Serialize)]
+struct ProjectsTree {
+    org: AttributionReport,
+    product: AttributionReport,
+    repo: AttributionReport,
+}
+
 /// Build the `axum::Router` for unit/integration tests and the local HTTP server.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/summary", get(api_summary))
         .route("/api/v1/timeseries", get(api_timeseries))
         .route("/api/v1/projects", get(api_projects))
+        .route("/api/v1/projects/tree", get(api_projects_tree))
         .route("/api/v1/sessions", get(api_sessions))
         .route("/api/v1/sessions/{id}", get(api_session_detail))
         .route("/api/v1/tools", get(api_tools))
@@ -81,10 +202,7 @@ pub fn build_router(state: AppState) -> Router {
 
 /// Bind strictly to `127.0.0.1:<port>` and serve the embedded UI until Ctrl-C.
 pub async fn serve(cfg: BurnlogConfig, port: u16, open_browser: bool) -> Result<()> {
-    let state = AppState {
-        cfg,
-        manifest_path: None,
-    };
+    let state = AppState::new(cfg, None);
     let app = build_router(state);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -115,19 +233,6 @@ async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-fn load_resolver(state: &AppState) -> ManifestResolver {
-    let manifest = if let Some(ref p) = state.manifest_path {
-        ProjectsManifest::load(p).unwrap_or_default()
-    } else {
-        ProjectsManifest::load_default()
-            .map(|(_, m)| m)
-            .unwrap_or_default()
-    };
-    let mut r = ManifestResolver::new(manifest);
-    r.discover_local_git_remotes();
-    r
-}
-
 fn err_resp(e: anyhow::Error) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -142,6 +247,18 @@ fn open_ro(state: &AppState) -> Result<IndexStore> {
     } else {
         IndexStore::open_in_memory()
     }
+}
+
+fn refresh_stats_json(stats: &IndexStats) -> serde_json::Value {
+    serde_json::json!({
+        "files_discovered": stats.files_discovered,
+        "files_updated": stats.files_updated,
+        "files_errored": stats.files_errored,
+        "sessions_touched": stats.sessions_touched,
+        "turns_written": stats.turns_written,
+        "tool_calls_written": stats.tool_calls_written,
+        "elapsed_ms": stats.elapsed_ms,
+    })
 }
 
 async fn api_summary(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
@@ -188,9 +305,31 @@ async fn api_timeseries(
 async fn api_projects(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
     match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let store = open_ro(&state)?;
-        let resolver = load_resolver(&state);
+        let resolver = state.get_resolver()?;
         let level = q.level.as_deref().unwrap_or("org");
         query_report(&store, &resolver, level, &q.to_query())
+    })
+    .await
+    {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => err_resp(e),
+        Err(e) => err_resp(e.into()),
+    }
+}
+
+async fn api_projects_tree(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ApiFilter>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let store = open_ro(&state)?;
+        let resolver = state.get_resolver()?;
+        let filter = q.to_query();
+        Ok(ProjectsTree {
+            org: query_report(&store, &resolver, "org", &filter)?,
+            product: query_report(&store, &resolver, "product", &filter)?,
+            repo: query_report(&store, &resolver, "repo", &filter)?,
+        })
     })
     .await
     {
@@ -203,7 +342,7 @@ async fn api_projects(State(state): State<Arc<AppState>>, Query(q): Query<ApiFil
 async fn api_sessions(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
     match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let store = open_ro(&state)?;
-        let resolver = load_resolver(&state);
+        let resolver = state.get_resolver()?;
         let params = SessionsQuery {
             org: q.org.clone(),
             q: q.q.clone(),
@@ -224,7 +363,7 @@ async fn api_sessions(State(state): State<Arc<AppState>>, Query(q): Query<ApiFil
 
 async fn api_session_detail(
     State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
 ) -> Response {
     match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let store = open_ro(&state)?;
@@ -260,7 +399,7 @@ async fn api_tools(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter
 async fn api_bloat(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
     match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let store = open_ro(&state)?;
-        let pricing = PricingResolver::load_default()?;
+        let pricing = state.get_pricing()?;
         query_bloat(&store, &pricing, &q.to_query(), q.limit.unwrap_or(20))
     })
     .await
@@ -278,7 +417,7 @@ async fn api_roi(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>)
         } else {
             IndexStore::open_in_memory()?
         };
-        let resolver = load_resolver(&state);
+        let resolver = state.get_resolver()?;
         query_roi(
             &mut store,
             &resolver,
@@ -338,8 +477,12 @@ async fn api_devices(State(state): State<Arc<AppState>>) -> Response {
 }
 
 async fn api_refresh(State(state): State<Arc<AppState>>) -> Response {
+    // Serialize refreshes so concurrent clicks do not double-index into SQLite.
+    let _refresh_guard = state.refresh_lock.lock().await;
+    let state = Arc::clone(&state);
     match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let pricing = PricingResolver::load_default()?;
+        let pricing = state.reload_pricing()?;
+        let _resolver = state.reload_resolver()?;
         let mut store = IndexStore::open(&state.cfg.index_path)?;
         let roots = DiscoveryRoots::from_env();
         let ctx = AdapterContext {
@@ -347,14 +490,7 @@ async fn api_refresh(State(state): State<Arc<AppState>>) -> Response {
             local_home: burnlog_core::local_home(),
         };
         let stats = run_indexer(&mut store, &roots, &pricing, &ctx)?;
-        Ok(serde_json::json!({
-            "files_discovered": stats.files_discovered,
-            "files_updated": stats.files_updated,
-            "sessions_touched": stats.sessions_touched,
-            "turns_written": stats.turns_written,
-            "tool_calls_written": stats.tool_calls_written,
-            "elapsed_ms": stats.elapsed_ms,
-        }))
+        Ok(refresh_stats_json(&stats))
     })
     .await
     {
@@ -365,22 +501,40 @@ async fn api_refresh(State(state): State<Arc<AppState>>) -> Response {
 }
 
 async fn static_handler(uri: Uri) -> Response {
-    let raw = uri.path().trim_start_matches('/');
-    let path = if raw.is_empty() { "index.html" } else { raw };
-    let file = Assets::get(path).or_else(|| Assets::get("index.html"));
+    let raw_path = uri.path();
+    if raw_path == "/api" || raw_path.starts_with("/api/") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "not found" })),
+        )
+            .into_response();
+    }
+    let trimmed = raw_path.trim_start_matches('/');
+    let path = if trimmed.is_empty() {
+        "index.html"
+    } else {
+        trimmed
+    };
+    let (served_path, file) = match Assets::get(path) {
+        Some(content) => (path, Some(content)),
+        None if path != "index.html" => ("index.html", Assets::get("index.html")),
+        None => ("index.html", None),
+    };
     match file {
         Some(content) => {
-            let mime = mime_guess::from_path(if Assets::get(path).is_some() {
-                path
-            } else {
-                "index.html"
-            })
-            .first_or_octet_stream();
-            (
+            let mime = mime_guess::from_path(served_path).first_or_octet_stream();
+            let mut resp = (
                 [(header::CONTENT_TYPE, mime.as_ref().to_string())],
                 content.data,
             )
-                .into_response()
+                .into_response();
+            if served_path.starts_with("assets/") {
+                resp.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static(IMMUTABLE_CACHE_CONTROL),
+                );
+            }
+            resp
         }
         None => (
             StatusCode::NOT_FOUND,
@@ -393,26 +547,455 @@ async fn static_handler(uri: Uri) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use burnlog_core::{ParseBatch, SessionRecord, TokenCounts, ToolCallRecord, TurnRecord};
+    use std::collections::HashMap;
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
 
-    #[tokio::test]
-    async fn serves_summary_json_on_empty_index() {
-        let state = AppState {
-            cfg: BurnlogConfig {
-                config_dir: PathBuf::from("/nonexistent"),
-                cache_dir: PathBuf::from("/nonexistent"),
-                index_path: PathBuf::from("/nonexistent/index.db"),
+    static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(prefix: &str) -> Self {
+            let id = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("{prefix}-{}-{id}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct HttpResponse {
+        status: u16,
+        headers: HashMap<String, String>,
+        body: Vec<u8>,
+    }
+
+    impl HttpResponse {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .get(&name.to_ascii_lowercase())
+                .map(String::as_str)
+        }
+
+        fn json(&self) -> serde_json::Value {
+            serde_json::from_slice(&self.body).unwrap_or_else(|e| {
+                panic!(
+                    "expected JSON body, got error {e}: {}",
+                    String::from_utf8_lossy(&self.body)
+                )
+            })
+        }
+    }
+
+    async fn http_get(addr: SocketAddr, target: &str) -> HttpResponse {
+        let target = target.to_string();
+        tokio::task::spawn_blocking(move || {
+            let mut stream = std::net::TcpStream::connect(addr).unwrap();
+            write!(
+                stream,
+                "GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut raw = Vec::new();
+            stream.read_to_end(&mut raw).unwrap();
+            let split = raw
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .expect("HTTP response missing header terminator");
+            let head = std::str::from_utf8(&raw[..split]).unwrap();
+            let body = raw[split + 4..].to_vec();
+            let mut lines = head.split("\r\n");
+            let status_line = lines.next().expect("missing status line");
+            let status: u16 = status_line
+                .split_whitespace()
+                .nth(1)
+                .expect("missing status code")
+                .parse()
+                .expect("invalid status code");
+            let mut headers = HashMap::new();
+            for line in lines {
+                if let Some((k, v)) = line.split_once(':') {
+                    headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                }
+            }
+            let body = if headers
+                .get("transfer-encoding")
+                .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+            {
+                decode_chunked(&body)
+            } else {
+                body
+            };
+            HttpResponse {
+                status,
+                headers,
+                body,
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    fn decode_chunked(mut input: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        while let Some(pos) = input.windows(2).position(|w| w == b"\r\n") {
+            let size_str = std::str::from_utf8(&input[..pos]).unwrap().trim();
+            let size = usize::from_str_radix(size_str, 16).unwrap();
+            input = &input[pos + 2..];
+            if size == 0 {
+                break;
+            }
+            out.extend_from_slice(&input[..size]);
+            input = &input[size + 2..];
+        }
+        out
+    }
+
+    fn seed_test_state(dir: &TestDir, manifest_toml: Option<&str>) -> AppState {
+        let index_path = dir.path().join("index.db");
+        let mut store = IndexStore::open(&index_path).unwrap();
+        let ts1 = 1_760_000_000_000i64;
+        let ts2 = ts1 + 120_000;
+        let batch = ParseBatch {
+            cursor: None,
+            sessions: vec![
+                SessionRecord {
+                    session_key: "test-dev:claude:s1".into(),
+                    device_id: "test-dev".into(),
+                    source: "claude".into(),
+                    native_id: "s1".into(),
+                    parent_session_key: None,
+                    title_redacted: Some("alpha task".into()),
+                    cwd_primary: Some("/workspace/acme/app-one".into()),
+                    org: None,
+                    project: None,
+                    repo: None,
+                    started_at_ms: ts1,
+                    ended_at_ms: ts1 + 60_000,
+                    duration_active_ms: 60_000,
+                    total_cost_usd: 1.5,
+                    is_local_model: false,
+                    raw_extra_json: None,
+                    work_mode: None,
+                    user_prompts: 1,
+                },
+                SessionRecord {
+                    session_key: "test-dev:codex:s2".into(),
+                    device_id: "test-dev".into(),
+                    source: "codex".into(),
+                    native_id: "s2".into(),
+                    parent_session_key: None,
+                    title_redacted: Some("beta task".into()),
+                    cwd_primary: Some("/workspace/acme/app-two".into()),
+                    org: None,
+                    project: None,
+                    repo: None,
+                    started_at_ms: ts2,
+                    ended_at_ms: ts2 + 60_000,
+                    duration_active_ms: 60_000,
+                    total_cost_usd: 0.75,
+                    is_local_model: false,
+                    raw_extra_json: None,
+                    work_mode: None,
+                    user_prompts: 1,
+                },
+            ],
+            turns: vec![
+                TurnRecord {
+                    session_key: "test-dev:claude:s1".into(),
+                    turn_id: "t1".into(),
+                    parent_turn_id: None,
+                    model: "claude-sonnet-4".into(),
+                    timestamp_ms: ts1,
+                    cwd: Some("/workspace/acme/app-one".into()),
+                    tokens: TokenCounts {
+                        input: 1000,
+                        output: 500,
+                        ..Default::default()
+                    },
+                    cost_usd: 1.5,
+                    is_unpriced: false,
+                    duration_ms: Some(1500),
+                    is_sidechain: false,
+                    request_key: Some("req-1".into()),
+                },
+                TurnRecord {
+                    session_key: "test-dev:codex:s2".into(),
+                    turn_id: "t2".into(),
+                    parent_turn_id: None,
+                    model: "gpt-5".into(),
+                    timestamp_ms: ts2,
+                    cwd: Some("/workspace/acme/app-two".into()),
+                    tokens: TokenCounts {
+                        input: 800,
+                        output: 200,
+                        ..Default::default()
+                    },
+                    cost_usd: 0.75,
+                    is_unpriced: false,
+                    duration_ms: Some(1000),
+                    is_sidechain: false,
+                    request_key: Some("req-2".into()),
+                },
+            ],
+            tool_calls: vec![ToolCallRecord {
+                session_key: "test-dev:claude:s1".into(),
+                turn_id: "t1".into(),
+                call_id: "call-1".into(),
+                tool_name: "read_file".into(),
+                category: "read".into(),
+                timestamp_ms: ts1 + 500,
+                duration_ms: Some(25),
+                input_bytes: 128,
+                output_bytes: 2048,
+                image_bytes: 0,
+                est_injected_tokens: 512,
+                is_error: false,
+                is_ci_poll: false,
+                is_ci_log: false,
+                is_sleep_wait: false,
+                git_commit_sha: None,
+            }],
+            replace_sessions: Vec::new(),
+        };
+        store.upsert_parse_batches(&[batch]).unwrap();
+        store
+            .recompute_session_rollups(&["test-dev:claude:s1".into(), "test-dev:codex:s2".into()])
+            .unwrap();
+
+        let manifest_path = manifest_toml.map(|raw| {
+            let p = dir.path().join("projects.toml");
+            std::fs::write(&p, raw).unwrap();
+            p
+        });
+
+        AppState::new(
+            BurnlogConfig {
+                config_dir: dir.path().to_path_buf(),
+                cache_dir: dir.path().to_path_buf(),
+                index_path,
                 device_id: "test-dev".into(),
             },
-            manifest_path: None,
-        };
-        let app = build_router(state);
+            manifest_path,
+        )
+    }
+
+    async fn spawn_server(state: AppState) -> (SocketAddr, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let app = build_router(state);
         let handle = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        let resp = axum::http::Uri::try_from(format!("http://{addr}/api/v1/summary")).unwrap();
-        assert_eq!(resp.path(), "/api/v1/summary");
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn api_endpoints_serve_real_http_responses() {
+        let dir = TestDir::new("burnlog-ui-http");
+        let manifest = r#"
+[[repos]]
+org = "acme"
+product = "suite"
+repo = "app-one"
+paths = ["/workspace/acme/app-one"]
+
+[[repos]]
+org = "acme"
+product = "platform"
+repo = "app-two"
+paths = ["/workspace/acme/app-two"]
+"#;
+        let state = seed_test_state(&dir, Some(manifest));
+        let (addr, handle) = spawn_server(state).await;
+
+        let summary = http_get(addr, "/api/v1/summary").await;
+        assert_eq!(summary.status, 200);
+        assert!(
+            summary
+                .header("content-type")
+                .is_some_and(|v| v.contains("application/json"))
+        );
+        let summary_json = summary.json();
+        assert_eq!(summary_json["total_sessions"], 2);
+        assert_eq!(summary_json["total_turns"], 2);
+        assert!((summary_json["total_cost_usd"].as_f64().unwrap() - 2.25).abs() < 1e-6);
+
+        let projects = http_get(addr, "/api/v1/projects?level=org").await;
+        assert_eq!(projects.status, 200);
+        let projects_json = projects.json();
+        assert_eq!(projects_json["level"], "org");
+        assert_eq!(projects_json["rows"][0]["key"], "acme");
+
+        let tree = http_get(addr, "/api/v1/projects/tree").await;
+        assert_eq!(tree.status, 200);
+        let tree_json = tree.json();
+        assert_eq!(tree_json["org"]["level"], "org");
+        assert_eq!(tree_json["product"]["level"], "product");
+        assert_eq!(tree_json["repo"]["level"], "repo");
+        assert_eq!(tree_json["org"]["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(tree_json["product"]["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(tree_json["repo"]["rows"].as_array().unwrap().len(), 2);
+        assert!(
+            (tree_json["org"]["total_cost_usd"].as_f64().unwrap()
+                - tree_json["repo"]["total_cost_usd"].as_f64().unwrap())
+            .abs()
+                < 1e-6
+        );
+
+        let sessions = http_get(addr, "/api/v1/sessions").await;
+        assert_eq!(sessions.status, 200);
+        let sessions_json = sessions.json();
+        assert_eq!(sessions_json["total"], 2);
+        assert_eq!(sessions_json["rows"].as_array().unwrap().len(), 2);
+
+        let tools = http_get(addr, "/api/v1/tools").await;
+        assert_eq!(tools.status, 200);
+        assert!(tools.json().is_object());
+
+        let bloat = http_get(addr, "/api/v1/bloat").await;
+        assert_eq!(bloat.status, 200);
+        assert!(bloat.json().is_object());
+
+        let roi = http_get(addr, "/api/v1/roi").await;
+        assert_eq!(roi.status, 200);
+        assert!(roi.json().is_object());
+
+        let hours = http_get(addr, "/api/v1/hours").await;
+        assert_eq!(hours.status, 200);
+        assert!(hours.json().is_object());
+
+        let audit = http_get(addr, "/api/v1/audit").await;
+        assert_eq!(audit.status, 200);
+        assert!(audit.json().is_object());
+
+        let devices = http_get(addr, "/api/v1/devices").await;
+        assert_eq!(devices.status, 200);
+        let devices_json = devices.json();
+        assert_eq!(devices_json["local_device"], "test-dev");
+        assert!(devices_json["peers"].is_array());
+
+        let unknown = http_get(addr, "/api/v1/unknown").await;
+        assert_eq!(unknown.status, 404);
+        assert!(
+            unknown
+                .header("content-type")
+                .is_some_and(|v| v.contains("application/json"))
+        );
+        assert_eq!(unknown.json(), serde_json::json!({ "error": "not found" }));
+
+        let unknown_root = http_get(addr, "/api/nope").await;
+        assert_eq!(unknown_root.status, 404);
+        assert_eq!(
+            unknown_root.json(),
+            serde_json::json!({ "error": "not found" })
+        );
+
+        let index = http_get(addr, "/").await;
+        assert_eq!(index.status, 200);
+        assert!(
+            index
+                .header("content-type")
+                .is_some_and(|v| v.contains("text/html"))
+        );
+        assert!(index.header("cache-control").is_none());
+
+        let asset_path = Assets::iter()
+            .find(|p| p.starts_with("assets/"))
+            .expect("embedded UI dist should contain at least one file under assets/");
+        let asset = http_get(addr, &format!("/{asset_path}")).await;
+        assert_eq!(asset.status, 200);
+        assert_eq!(asset.header("cache-control"), Some(IMMUTABLE_CACHE_CONTROL));
+
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn resolver_cache_reloads_on_mtime_change_and_surfaces_explicit_errors() {
+        let dir = TestDir::new("burnlog-ui-cache");
+        let manifest_v1 = r#"
+[[repos]]
+org = "alpha"
+product = "core"
+repo = "app-one"
+paths = ["/workspace/acme/app-one"]
+"#;
+        let state = seed_test_state(&dir, Some(manifest_v1));
+        let manifest_path = state.manifest_path.clone().unwrap();
+
+        let r1 = state.get_resolver().unwrap();
+        let r2 = state.get_resolver().unwrap();
+        assert!(Arc::ptr_eq(&r1, &r2));
+
+        // Sleep briefly so filesystems with coarse mtime granularity record a distinct timestamp.
+        std::thread::sleep(Duration::from_millis(50));
+        let manifest_v2 = r#"
+[[repos]]
+org = "beta"
+product = "core"
+repo = "app-one"
+paths = ["/workspace/acme/app-one"]
+"#;
+        std::fs::write(&manifest_path, manifest_v2).unwrap();
+        let r3 = state.get_resolver().unwrap();
+        assert!(!Arc::ptr_eq(&r1, &r3));
+        assert_eq!(
+            r3.resolve_path(Some("/workspace/acme/app-one"))
+                .unwrap()
+                .org,
+            "beta"
+        );
+
+        let missing_state = AppState::new(
+            state.cfg.clone(),
+            Some(dir.path().join("does-not-exist.toml")),
+        );
+        let (addr, handle) = spawn_server(missing_state).await;
+        let resp = http_get(addr, "/api/v1/projects?level=org").await;
+        assert_eq!(resp.status, 500);
+        assert!(resp.json()["error"].is_string());
+        handle.abort();
+
+        let bad_path = dir.path().join("invalid.toml");
+        std::fs::write(&bad_path, "this is = [not valid toml").unwrap();
+        let bad_state = AppState::new(state.cfg.clone(), Some(bad_path));
+        assert!(bad_state.get_resolver().is_err());
+    }
+
+    #[tokio::test]
+    async fn refresh_lock_serializes_and_stats_include_files_errored() {
+        let dir = TestDir::new("burnlog-ui-refresh");
+        let state = seed_test_state(&dir, None);
+        let guard = state.refresh_lock.lock().await;
+        assert!(state.refresh_lock.try_lock().is_err());
+        drop(guard);
+        assert!(state.refresh_lock.try_lock().is_ok());
+
+        let stats = IndexStats {
+            files_discovered: 10,
+            files_updated: 4,
+            files_errored: 2,
+            sessions_touched: 3,
+            turns_written: 12,
+            tool_calls_written: 5,
+            elapsed_ms: 42,
+        };
+        let payload = refresh_stats_json(&stats);
+        assert_eq!(payload["files_errored"], 2);
+        assert_eq!(payload["files_discovered"], 10);
+        assert_eq!(payload["files_updated"], 4);
     }
 }
