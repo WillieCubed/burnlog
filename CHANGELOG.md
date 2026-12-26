@@ -20,8 +20,6 @@
 - Renamed Bloat & Tools to Context & Tools, and "Tool bloat" to "Tool output". The amounts are the cost of resending tool output on later turns, which includes output the agent needed.
 - `burnlog ui` stops working on a page as soon as you leave it, and two tabs that ask for the same data share the work. Before, abandoned pages kept running and could use many gigabytes of memory.
 
-## Unreleased
-
 ## 1.1.1 - 2026-12-26
 
 - Fixed `burnlog top` and the session list still showing old spend for forked Codex sessions that hold only history copied from their parent.
