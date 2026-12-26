@@ -33,7 +33,7 @@ export const TAB_TITLES: Record<Tab, string> = {
   overview: "Overview",
   projects: "Projects",
   sessions: "Sessions",
-  bloat: "Bloat & Tools",
+  bloat: "Context & Tools",
   roi: "Outcomes & Devices",
 };
 

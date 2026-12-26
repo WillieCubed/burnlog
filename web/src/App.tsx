@@ -333,7 +333,7 @@ export function App() {
                   ["overview", "Overview", <IconBarChart size={15} />],
                   ["projects", "Projects", <IconFolder size={15} />],
                   ["sessions", "Sessions", <IconTerminal size={15} />],
-                  ["bloat", "Bloat & Tools", <IconLayers size={15} />],
+                  ["bloat", "Context & Tools", <IconLayers size={15} />],
                   ["roi", "Outcomes & Devices", <IconGitCommit size={15} />],
                 ] as const
               ).map(([id, label, icon]) => (
