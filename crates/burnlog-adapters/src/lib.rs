@@ -11,7 +11,7 @@ pub mod messages;
 pub mod opencode;
 pub mod protobuf;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -49,6 +49,12 @@ pub trait SourceAdapter: Send + Sync {
         pricing: &PricingResolver,
         ctx: &AdapterContext,
     ) -> Result<Option<ParseBatch>>;
+
+    /// Names the session a log belongs to, for agents that can split one session across logs.
+    /// Rereading one of those logs replaces the session, so the indexer rereads the others too.
+    fn session_group(&self, _target: &SourceTarget) -> Option<String> {
+        None
+    }
 
     /// Session titles keyed by native ID, for agents that keep titles outside their session logs.
     fn session_titles(&self, _roots: &DiscoveryRoots) -> HashMap<String, String> {
@@ -220,6 +226,36 @@ pub struct IndexStats {
     pub elapsed_ms: u64,
 }
 
+/// Logs that were skipped as unchanged but share a session with a log that was just reread.
+fn unread_logs_of_replaced_sessions<'a>(
+    adapter: &dyn SourceAdapter,
+    targets: &'a [SourceTarget],
+    batches: &[ParseBatch],
+) -> Vec<&'a SourceTarget> {
+    let read: HashSet<&str> = batches
+        .iter()
+        .filter_map(|b| b.cursor.as_ref().map(|c| c.path.as_str()))
+        .collect();
+    let is_read = |t: &SourceTarget| read.contains(t.path.to_string_lossy().as_ref());
+    let groups: HashSet<String> = targets
+        .iter()
+        .filter(|t| is_read(t))
+        .filter_map(|t| adapter.session_group(t))
+        .collect();
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    targets
+        .iter()
+        .filter(|t| {
+            !is_read(t)
+                && adapter
+                    .session_group(t)
+                    .is_some_and(|g| groups.contains(&g))
+        })
+        .collect()
+}
+
 /// Instantiate all seven v1.0 adapters.
 pub fn default_adapters() -> Vec<Box<dyn SourceAdapter>> {
     vec![
@@ -279,32 +315,36 @@ fn run_indexer_with_adapters(
         }
         let parse_t0 = Instant::now();
         let errored = std::sync::atomic::AtomicUsize::new(0);
-        let batches: Vec<ParseBatch> = targets
+        let parse = |target: &SourceTarget, cur: Option<&FileCursor>| {
+            adapter
+                .parse_incremental(target, cur, pricing, ctx)
+                .unwrap_or_else(|err| {
+                    errored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    eprintln!(
+                        "[warn] {} failed to parse {}: {err:#}",
+                        adapter.id(),
+                        target.path.display()
+                    );
+                    None
+                })
+        };
+        let mut batches: Vec<ParseBatch> = targets
             .par_iter()
-            .filter_map(|target| {
-                let key = target.path.to_string_lossy();
-                let cur = cursors.get(key.as_ref());
-                match adapter.parse_incremental(target, cur, pricing, ctx) {
-                    Ok(Some(b)) => Some(b),
-                    Ok(None) => None,
-                    Err(err) => {
-                        errored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        eprintln!(
-                            "[warn] {} failed to parse {}: {err:#}",
-                            adapter.id(),
-                            target.path.display()
-                        );
-                        None
-                    }
-                }
-            })
+            .filter_map(|target| parse(target, cursors.get(target.path.to_string_lossy().as_ref())))
             .collect();
+        let unread = unread_logs_of_replaced_sessions(adapter.as_ref(), &targets, &batches);
+        batches.par_extend(unread.par_iter().filter_map(|target| {
+            // No parser has version 0, so the log is read again even though it has not changed.
+            let mut cur = cursors.get(target.path.to_string_lossy().as_ref())?.clone();
+            cur.parser_version = 0;
+            parse(target, Some(&cur))
+        }));
         let err_count = errored.into_inner();
         stats.files_errored += err_count;
         let parse_ms = parse_t0.elapsed().as_millis();
 
         let write_t0 = Instant::now();
-        let mut touched_sessions = std::collections::HashSet::new();
+        let mut touched_sessions = HashSet::new();
         if !batches.is_empty() {
             stats.files_updated += batches.len();
             for b in &batches {

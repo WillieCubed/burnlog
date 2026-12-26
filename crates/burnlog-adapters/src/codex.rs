@@ -485,11 +485,19 @@ impl SourceAdapter for CodexAdapter {
         // calls. Prefer `token_count` when present (matches cumulative totals with zero gaps)
         // and fall back to `token_usage_record` only for sessions without `token_count`.
         let use_token_count = !token_count_turns.is_empty();
-        let turns = if use_token_count {
+        let mut turns = if use_token_count {
             token_count_turns
         } else {
             usage_record_turns
         };
+
+        // Codex can continue a session in a second log, which numbers its turns from 1 again.
+        let log_id = native_id_from_filename(&target.path);
+        if log_id != native_id {
+            for t in &mut turns {
+                t.turn_id = format!("{log_id}:{}", t.turn_id);
+            }
+        }
 
         // Remap every tool call to the surviving turn's effective ID (request_key when present,
         // matching `IndexStore::apply_batch_in_tx`), attaching trailing calls to the last turn.
@@ -589,6 +597,12 @@ impl SourceAdapter for CodexAdapter {
             tool_calls: all_tools,
             replace_sessions,
         }))
+    }
+
+    fn session_group(&self, target: &SourceTarget) -> Option<String> {
+        // A continued session's log is named `rollout-<time>-<session ID>_<log ID>`.
+        let name = target.path.file_name()?.to_str()?;
+        UUID_RE.find(name).map(|m| m.as_str().to_ascii_lowercase())
     }
 
     fn session_titles(&self, roots: &DiscoveryRoots) -> HashMap<String, String> {
@@ -757,6 +771,64 @@ mod tests {
         assert!(batch.tool_calls.is_empty());
         let input: Vec<u64> = batch.turns.iter().map(|t| t.tokens.input).collect();
         assert_eq!(input, [300, 100]);
+    }
+
+    #[test]
+    fn session_split_across_two_logs_keeps_both_when_one_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let id = "11111111-2222-3333-4444-555555555555";
+        let log = |hour: u32, input: &[u64]| {
+            let mut out = format!(
+                "{{\"type\":\"session_meta\",\"timestamp\":\"2026-01-01T{hour:02}:00:00Z\",\"payload\":{{\"id\":\"{id}\"}}}}\n"
+            );
+            for (i, n) in input.iter().enumerate() {
+                out += &format!(
+                    "{{\"type\":\"event_msg\",\"timestamp\":\"2026-01-01T{hour:02}:00:{:02}Z\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":{n}}}}}}}}}\n",
+                    (i + 1) * 5
+                );
+            }
+            out
+        };
+        let first = sessions.join(format!("rollout-a-{id}.jsonl"));
+        let second = sessions.join(format!(
+            "rollout-b-{id}_66666666-7777-8888-9999-000000000000.jsonl"
+        ));
+        std::fs::write(&first, log(1, &[100])).unwrap();
+        std::fs::write(&second, log(2, &[1000])).unwrap();
+
+        let roots = DiscoveryRoots {
+            codex_home: dir.path().to_path_buf(),
+            ..DiscoveryRoots::under(dir.path())
+        };
+        let ctx = AdapterContext {
+            device_id: "dev".into(),
+            local_home: "/workspace".into(),
+        };
+        let pricing = PricingResolver::from_models(BTreeMap::new());
+        let mut store = burnlog_core::IndexStore::open_in_memory().unwrap();
+        let mut refreshed_input = || {
+            crate::run_indexer_with_adapters(
+                &mut store,
+                &roots,
+                &pricing,
+                &ctx,
+                &[Box::new(CodexAdapter) as Box<dyn SourceAdapter>],
+            )
+            .unwrap();
+            store
+                .conn()
+                .query_row("SELECT SUM(input_tokens) FROM turns", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(refreshed_input(), 1100);
+        std::fs::write(&second, log(2, &[1000, 1500])).unwrap();
+        assert_eq!(refreshed_input(), 1600);
+        std::fs::write(&first, log(1, &[100, 300])).unwrap();
+        assert_eq!(refreshed_input(), 1800);
     }
 
     #[test]
