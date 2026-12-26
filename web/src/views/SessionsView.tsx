@@ -130,14 +130,13 @@ export function SessionsView({
 
   useEffect(() => {
     if (paneDismissed || expanded || !hasMore) return;
-    const root = listRef.current;
     const sentinel = sentinelRef.current;
-    if (!root || !sentinel || typeof IntersectionObserver === "undefined") return;
+    if (!sentinel || typeof IntersectionObserver === "undefined") return;
     const obs = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) onLoadMore();
       },
-      { root, rootMargin: "160px" },
+      { rootMargin: "160px" },
     );
     obs.observe(sentinel);
     return () => obs.disconnect();
@@ -212,7 +211,7 @@ export function SessionsView({
           <span class="panel-meta">{fmtNum(total)} total</span>
         </div>
         {distribution && <SessionDistributionStrip distribution={distribution} inCard />}
-        <div class="table-wrap">
+        <div class="table-wrap" role="region" aria-label="Sessions table" tabIndex={0}>
           <table>
             <thead>
               <tr>
@@ -318,7 +317,12 @@ export function SessionsView({
 
   return (
     <div class="sessions-view">
-      {distribution && <SessionDistributionStrip distribution={distribution} />}
+      {distribution ? (
+        <SessionDistributionStrip distribution={distribution} />
+      ) : (
+        // Holds the strip's height, so the list does not jump when the figures arrive.
+        !insights && <div class="session-dist-strip" aria-hidden="true">&nbsp;</div>
+      )}
       <div class="list-detail">
       <aside class="session-list-pane" aria-label="Session list">
         <div class="pane-list-head">

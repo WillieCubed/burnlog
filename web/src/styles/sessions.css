@@ -157,7 +157,7 @@
 
 .session-item.active .session-item-path,
 .session-item.active .session-item-meta {
-  color: color-mix(in srgb, var(--wc-on-primary-container) 82%, transparent);
+  color: var(--wc-on-primary-container);
 }
 
 .session-item-meta {

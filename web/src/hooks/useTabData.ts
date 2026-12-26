@@ -248,18 +248,22 @@ export function useTabData({
             if (orgs) recordOrgLabels(orgs);
           }
         } else if (active === "bloat") {
-          const [t, b, a, ins] = await Promise.all([
+          // The audit reads log folders and takes seconds, so the page does not wait for it.
+          const audited = getJson<AuditResp>("/api/v1/audit", controller.signal).then((a) => {
+            if (reqId === reqIdRef.current && !controller.signal.aborted) setAudit(a);
+          });
+          const [t, b, ins] = await Promise.all([
             getJson<ToolsResp>(`/api/v1/tools${qs}`, controller.signal),
             getJson<BloatResp>(`/api/v1/bloat${qs}`, controller.signal),
-            getJson<AuditResp>("/api/v1/audit", controller.signal),
             getJson<InsightsResp>(`/api/v1/insights${qs}`, controller.signal),
           ]);
           if (reqId === reqIdRef.current && !controller.signal.aborted) {
             setTools(t);
             setBloat(b);
-            setAudit(a);
             setInsightsState({ qs, data: ins });
+            setLoading(false);
           }
+          await audited;
         } else if (active === "roi") {
           const sep = qs ? "&" : "?";
           const [r, d, orgs, ins, out] = await Promise.all([

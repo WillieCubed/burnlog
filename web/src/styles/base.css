@@ -253,3 +253,23 @@ button.badge:hover {
   background: var(--wc-error-container);
   color: var(--wc-on-error-container);
 }
+
+/* Keeps the page from moving sideways when it grows long enough to scroll. */
+html {
+  scrollbar-gutter: stable;
+}
+
+input[type="date"]:focus-visible {
+  outline: 2px solid var(--wc-primary);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}

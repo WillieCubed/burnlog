@@ -440,7 +440,7 @@ export function ProjectsView({
               />
             </div>
           </div>
-          <div class="table-wrap">
+          <div class="table-wrap" role="region" aria-label="Projects table" tabIndex={0}>
             <table>
               <thead>
                 <tr>

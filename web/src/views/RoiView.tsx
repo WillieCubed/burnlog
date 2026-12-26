@@ -426,7 +426,7 @@ export function RoiView({
                 />
               </div>
             </div>
-            <div class="table-wrap">
+            <div class="table-wrap" role="region" aria-label="Efficiency by project table" tabIndex={0}>
               <table>
                 <thead>
                   <tr>
@@ -546,6 +546,7 @@ export function RoiView({
                           <td class="inline-bar-cell">
                             <div
                               class="efficiency-meter"
+                              role="img"
                               title={
                                 rate !== null
                                   ? `${fmtUsd(rate)} per ${unitWord}${medianRate !== null ? `, typical is ${fmtUsd(medianRate)}` : ""}`
@@ -616,7 +617,7 @@ export function RoiView({
             >
               Per-device spend
             </h3>
-            <div class="table-wrap">
+            <div class="table-wrap" role="region" aria-label="Spend per device table" tabIndex={0}>
               <table>
                 <thead>
                   <tr>
@@ -657,7 +658,7 @@ export function RoiView({
             No sync peers.
           </div>
         ) : (
-          <div class="table-wrap">
+          <div class="table-wrap" role="region" aria-label="Sync peers table" tabIndex={0}>
             <table>
               <thead>
                 <tr>

@@ -94,7 +94,7 @@ export function ModelBreakdown({ insights }: { insights?: InsightsResp | null })
           {insights ? "No model usage recorded for this filter." : "Model breakdown unavailable."}
         </div>
       ) : (
-        <div class="table-wrap">
+        <div class="table-wrap" role="region" aria-label="Models table" tabIndex={0}>
           <table class="model-table">
             <thead>
               <tr>

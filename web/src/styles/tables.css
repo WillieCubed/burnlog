@@ -49,6 +49,20 @@
   flex: none;
 }
 
+.chev-btn {
+  position: relative;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.chev-btn::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
 .chev {
   color: var(--wc-on-surface-variant);
   transition: transform var(--wc-duration-effects) var(--wc-ease-effects);

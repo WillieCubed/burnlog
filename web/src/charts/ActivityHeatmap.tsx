@@ -56,6 +56,7 @@ function levelOf(cell: HeatmapDatum, maxCost: number, maxTurns: number): number 
 export function ActivityHeatmap({ insights }: { insights?: InsightsResp | null }) {
   const concurrency = insights?.concurrency ?? null;
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [focusIdx, setFocusIdx] = useState(0);
 
   const { grid, maxCost, maxTurns, activeCells, peakCell } = useMemo(() => {
     const cells: HeatmapDatum[] = Array.from({ length: 168 }, (_, idx) => ({
@@ -196,8 +197,8 @@ export function ActivityHeatmap({ insights }: { insights?: InsightsResp | null }
             <svg
               viewBox={`0 0 ${W} ${H}`}
               class="heatmap-svg"
-              role="img"
-              aria-label="UTC weekday and hour activity heatmap"
+              role="group"
+              aria-label="Activity by UTC weekday and hour. Use the arrow keys to move."
               onMouseLeave={() => setHoveredIdx(null)}
             >
               {WEEKDAYS.map((day, wd) => (
@@ -230,8 +231,19 @@ export function ActivityHeatmap({ insights }: { insights?: InsightsResp | null }
                     height={cellSize}
                     rx={Math.min(3, cellSize / 4)}
                     class={`heatmap-cell heat-lvl-${lvl}${isActive ? " active" : ""}`}
-                    tabIndex={0}
+                    role="img"
+                    tabIndex={idx === focusIdx ? 0 : -1}
                     aria-label={aria}
+                    onKeyDown={(e) => {
+                      // Cells are ordered by weekday, then hour.
+                      const move = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -24, ArrowDown: 24 }[e.key];
+                      if (move === undefined) return;
+                      e.preventDefault();
+                      const next = Math.min(grid.length - 1, Math.max(0, idx + move));
+                      setFocusIdx(next);
+                      const cells = e.currentTarget.parentElement?.querySelectorAll<SVGRectElement>(".heatmap-cell");
+                      cells?.[next]?.focus();
+                    }}
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onFocus={() => setHoveredIdx(idx)}
                     onBlur={() => setHoveredIdx((prev) => (prev === idx ? null : prev))}
