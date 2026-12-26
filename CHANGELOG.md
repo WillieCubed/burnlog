@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.0.1 - 2026-12-26
+
+- Fixed Codex totals that lost usage from forked sessions, counted history copied into a fork again, and could change between refreshes of the same logs.
+- Fixed Codex and Claude totals that charged for reasoning tokens twice.
+- The first refresh after updating corrects an existing index and reads every Codex log again, so it takes longer than usual.
 - `burnlog ui` keeps computed responses in memory, so returning to a tab or filter shows its data at once until the index, `projects.toml`, or a refresh changes it.
 
 ## 1.0.0 - 2026-12-25
