@@ -833,9 +833,3 @@
   height: 10px;
   border-radius: 2px;
 }
-
-@media (hover: none) {
-  .chart-hint {
-    display: none;
-  }
-}

@@ -126,13 +126,13 @@ export function RoiScatterChart({
     bottom: padT + plotH - 4,
   };
 
-  const { pts, omittedCount } = useMemo(() => {
+  const pts = useMemo(() => {
     const positive = rows.filter((r) => r.spend_usd > 0 && cfg.xVal(r) > 0);
     const mapped = positive.filter((r) => !r.repo_label.startsWith("unmapped") && r.spend_usd >= 1);
     if (mapped.length > 0) {
-      return { pts: mapped, omittedCount: positive.length - mapped.length };
+      return mapped;
     }
-    return { pts: positive, omittedCount: 0 };
+    return positive;
   }, [rows, metric]);
 
   const { xAxis, yAxis } = useMemo(() => {
@@ -208,32 +208,26 @@ export function RoiScatterChart({
   const activeScoped = activeRow ? splitScopedLabel(activeRow.repo_label) : null;
   const activeRate = activeRow ? cfg.rateVal(activeRow) : null;
   const activeX = activeRow ? cfg.xVal(activeRow) : 0;
-  const isoSummary = isoRates.map((r) => fmtCompactUsd(r)).join(", ");
-  const scatterTipBody = `Compares attributed token spend against ${cfg.xLabel.toLowerCase()} on a logarithmic scale. Dashed lines mark ${isoSummary} per ${cfg.unit}; lower-right points are more efficient relative to the median${medianRate !== null ? ` (${fmtUsd(medianRate)}/${cfg.unit})` : ""}, and clay marks 2× median or higher.${omittedCount > 0 ? ` Excludes ${omittedCount} unmapped or sub-dollar row${omittedCount === 1 ? "" : "s"}.` : ""}`;
+  const tipBody = `${note} Clay dots cost at least twice the median per ${cfg.unit}.`;
 
   return (
     <div class="card scatter-wrap" onMouseLeave={() => onHover(null)}>
       <div class="panel-head">
         <span class="panel-title-wrap">
           <h2 class="panel-title">{cfg.title}</h2>
-          <RichTooltip title={cfg.title} body={scatterTipBody} />
+          <RichTooltip title={cfg.title} body={tipBody} />
         </span>
-        <span class="chart-readout">
-          {activeRow && activeScoped ? (
-            <>
-              <strong>{activeScoped.primary}</strong>
-              {activeScoped.secondary ? ` (${activeScoped.secondary})` : ""} ·{" "}
-              <strong>{fmtUsd(activeRow.spend_usd)}</strong> ·{" "}
-              {metric === "hours" ? fmtNum(activeX, 1) : fmtNum(activeX)}{" "}
-              {metric === "hours" ? "hrs" : cfg.xLabel.toLowerCase()} ·{" "}
-              <strong>{activeRate !== null ? `${fmtUsd(activeRate)}/${cfg.unit}` : "—"}</strong>
-            </>
-          ) : (
-            "Hover a dot to inspect · Click to filter sessions"
-          )}
-        </span>
+        {activeRow && activeScoped && (
+          <span class="chart-readout">
+            <strong>{activeScoped.primary}</strong>
+            {activeScoped.secondary ? ` (${activeScoped.secondary})` : ""} ·{" "}
+            <strong>{fmtUsd(activeRow.spend_usd)}</strong> ·{" "}
+            {metric === "hours" ? fmtNum(activeX, 1) : fmtNum(activeX)}{" "}
+            {metric === "hours" ? "hrs" : cfg.xLabel.toLowerCase()} ·{" "}
+            <strong>{activeRate !== null ? `${fmtUsd(activeRate)}/${cfg.unit}` : "—"}</strong>
+          </span>
+        )}
       </div>
-      <p class="card-note">{note}</p>
       <div ref={plotRef}>
         <svg viewBox={`0 0 ${W} ${H}`} class="scatter-svg" role="img" aria-label={`${cfg.title} scatter plot`}>
           <defs>

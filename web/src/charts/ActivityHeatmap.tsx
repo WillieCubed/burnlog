@@ -186,7 +186,7 @@ export function ActivityHeatmap({ insights }: { insights?: InsightsResp | null }
                     ) · {activeCells} active hrs
                   </>
                 ) : (
-                  "UTC spend intensity by weekday and hour"
+                  "No activity"
                 )}
               </span>
             )}

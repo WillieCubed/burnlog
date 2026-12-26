@@ -104,12 +104,7 @@ export function OverviewView({
   }, [data.daily]);
 
   if (data.total_sessions === 0) {
-    return (
-      <div class="card empty-state">
-        No indexed sessions match this filter. Click <strong>Refresh index</strong> to scan local
-        harness logs.
-      </div>
-    );
+    return <div class="card empty-state">No sessions match this filter.</div>;
   }
   const sources = Object.entries(data.by_source).sort((a, b) => b[1].cost_usd - a[1].cost_usd);
   const maxSrc = Math.max(...sources.map((s) => s[1].cost_usd), 1);

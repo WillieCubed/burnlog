@@ -130,7 +130,7 @@ export function ContextSawtoothChart({
           <h2 class="panel-title">Context window</h2>
           <RichTooltip
             title="Context window over turns"
-            body="Total prompt tokens sent on each turn. Scrub to inspect a turn or click to jump to it below. Clay dots mark compaction drops."
+            body="Total prompt tokens sent on each turn. Clay dots mark compactions."
           />
         </span>
         {activePoint ? (
