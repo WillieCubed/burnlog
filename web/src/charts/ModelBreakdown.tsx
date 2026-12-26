@@ -83,7 +83,7 @@ export function ModelBreakdown({ insights }: { insights?: InsightsResp | null })
             </span>
             <RichTooltip
               title="Local offload share"
-              body={`${fmtNum(modelData.local_turns)} of ${fmtNum(modelData.total_turns)} turns ran on local models with zero provider API spend.`}
+              body={`${fmtNum(modelData.local_turns)} of ${fmtNum(modelData.total_turns)} turns ran on local models, which cost nothing in API fees.`}
             />
           </div>
         )}
