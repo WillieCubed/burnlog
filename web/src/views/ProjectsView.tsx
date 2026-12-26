@@ -388,8 +388,8 @@ export function ProjectsView({
               <h2 class="work-modes-title">
                 <span>Work modes</span>
                 <RichTooltip
-                  title="Work mode classification"
-                  body="Spend grouped by the dominant tool-call pattern in each session across code, writing, research, design, planning & ops, and general work."
+                  title="Work mode"
+                  body="The kind of work each session mostly did."
                 />
               </h2>
             </div>
@@ -435,8 +435,8 @@ export function ProjectsView({
                 <span>Reconciled</span>
               </span>
               <RichTooltip
-                title="Reconciliation check"
-                body={`Org, product, and repository totals match the session total within ${fmtUsd(Math.abs(data.reconciliation_delta_usd))}.`}
+                title="Totals match"
+                body="These projects add up to your total spend."
               />
             </div>
           </div>
@@ -459,8 +459,8 @@ export function ProjectsView({
                     sortDir={sortDir}
                     align="num"
                     tooltip={{
-                      title: "Attributed spend",
-                      body: "API-equivalent token spend summed across sessions attributed to this group.",
+                      title: "Spend",
+                      body: "What this work would cost at API prices.",
                     }}
                     onSort={handleSort}
                   />

@@ -57,6 +57,26 @@ function chooseIsoRates(rates: number[]): number[] {
   return [inRange[0], inRange[Math.floor((inRange.length - 1) / 2)], inRange[inRange.length - 1]];
 }
 
+/** One project on the chart. Shape as well as color separates the two kinds, so neither needs color vision. */
+function ScatterMark(props: { cx: number; cy: number; r: number; expensive: boolean; active?: boolean }) {
+  const { cx, cy, r, expensive, active = false } = props;
+  const stroke = { stroke: "var(--wc-card)", "stroke-width": active ? "2.5" : "1.5" };
+  if (!expensive) return <circle cx={cx} cy={cy} r={r} fill="var(--wc-chart-1)" {...stroke} />;
+  const side = r * 1.8;
+  return (
+    <rect
+      x={cx - side / 2}
+      y={cy - side / 2}
+      width={side}
+      height={side}
+      rx="1.5"
+      transform={`rotate(45 ${cx} ${cy})`}
+      fill="var(--wc-chart-2)"
+      {...stroke}
+    />
+  );
+}
+
 function roiMetricConfig(metric: RoiMetric) {
   if (metric === "prs") {
     return {
@@ -208,14 +228,13 @@ export function RoiScatterChart({
   const activeScoped = activeRow ? splitScopedLabel(activeRow.repo_label) : null;
   const activeRate = activeRow ? cfg.rateVal(activeRow) : null;
   const activeX = activeRow ? cfg.xVal(activeRow) : 0;
-  const tipBody = `${note} Clay dots cost at least twice the median.`;
 
   return (
     <div class="card scatter-wrap" onMouseLeave={() => onHover(null)}>
       <div class="panel-head">
         <span class="panel-title-wrap">
           <h2 class="panel-title">{cfg.title}</h2>
-          <RichTooltip title={cfg.title} body={tipBody} />
+          <RichTooltip title={cfg.title} body={note} />
         </span>
         {activeRow && activeScoped && (
           <span class="chart-readout">
@@ -227,6 +246,16 @@ export function RoiScatterChart({
             <strong>{activeRate !== null ? `${fmtUsd(activeRate)}/${cfg.unit}` : "—"}</strong>
           </span>
         )}
+      </div>
+      <div class="scatter-legend">
+        {[false, true].map((expensive) => (
+          <span key={String(expensive)}>
+            <svg width="16" height="16" aria-hidden="true">
+              <ScatterMark cx={8} cy={8} r={5.5} expensive={expensive} />
+            </svg>
+            {expensive ? "Expensive" : "Typical"}
+          </span>
+        ))}
       </div>
       <div ref={plotRef}>
         <svg viewBox={`0 0 ${W} ${H}`} class="scatter-svg" role="img" aria-label={`${cfg.title} scatter plot`}>
@@ -327,7 +356,7 @@ export function RoiScatterChart({
                 class={isDim ? "scatter-pt dim" : "scatter-pt"}
                 tabIndex={0}
                 role="button"
-                aria-label={`${p.repo_label}: ${fmtUsd(p.spend_usd)}, ${metric === "hours" ? fmtNum(xv, 1) : fmtNum(xv)} ${cfg.xLabel.toLowerCase()}`}
+                aria-label={`${p.repo_label}: ${fmtUsd(p.spend_usd)}, ${metric === "hours" ? fmtNum(xv, 1) : fmtNum(xv)} ${cfg.xLabel.toLowerCase()}${outlier ? ", expensive" : ""}`}
                 onMouseEnter={() => onHover(p.repo_label)}
                 onFocus={() => onHover(p.repo_label)}
                 onClick={() => onSelect(p.repo_label)}
@@ -338,14 +367,7 @@ export function RoiScatterChart({
                   }
                 }}
               >
-                <circle
-                  cx={cx}
-                  cy={cy}
-                  r={r}
-                  fill={outlier ? "var(--wc-chart-2)" : "var(--wc-chart-1)"}
-                  stroke="var(--wc-card)"
-                  stroke-width={isActive ? "2.5" : "1.5"}
-                />
+                <ScatterMark cx={cx} cy={cy} r={r} expensive={outlier} active={isActive} />
                 {placement && (placements.has(p.repo_label) || isActive) && (
                   <text
                     x={placement.x}

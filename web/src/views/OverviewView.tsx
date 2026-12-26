@@ -118,7 +118,7 @@ export function OverviewView({
             <span>Estimated spend</span>
             <RichTooltip
               title="API-equivalent spend"
-              body="Token usage priced at bundled provider API rates, including input, output, reasoning, and cache tiers."
+              body="What this usage would cost at API prices."
             />
           </div>
           <div class="kpi-value">{fmtUsd(data.total_cost_usd)}</div>
@@ -132,7 +132,7 @@ export function OverviewView({
             <span>Wall-clock time</span>
             <RichTooltip
               title="Active wall-clock hours"
-              body="Merged calendar time with at least one active session, bridging idle gaps up to 15 minutes."
+              body="Time when at least one session was working."
             />
           </div>
           <div class="kpi-value">{fmtNum(data.hours.wall_clock_hours, 1)}h</div>
@@ -144,7 +144,7 @@ export function OverviewView({
             <span>Parallel sessions</span>
             <RichTooltip
               title="Average concurrency"
-              body="Total session-hours divided by wall-clock hours. Shows how many sessions ran side by side on average."
+              body="How many sessions usually run at once."
             />
           </div>
           <div class="kpi-value">{fmtNum(data.hours.avg_concurrency, 2)}x</div>
@@ -156,7 +156,7 @@ export function OverviewView({
             <span>Hourly rate</span>
             <RichTooltip
               title="Spend per wall hour"
-              body="Estimated spend divided by active wall-clock hours. Session rate divides by total session-hours instead."
+              body="What an hour of your time costs, with every session running in it."
             />
           </div>
           <div class="kpi-value">{fmtUsd(data.hours.usd_per_wall_hour)}</div>
@@ -266,8 +266,8 @@ export function OverviewView({
                     cache.cache_write_1h_tokens;
                   const savingsBody =
                     cache.est_cache_write_penalty_usd > 0
-                      ? `Difference between uncached input rates and cached read pricing. Cache writes added roughly ${fmtUsd(cache.est_cache_write_penalty_usd)}.`
-                      : "Difference between uncached input rates and cached read pricing across prompt tokens.";
+                      ? `What reusing prompts saved. Storing them added about ${fmtUsd(cache.est_cache_write_penalty_usd)}.`
+                      : "What reusing prompts saved.";
                   return (
                     <div class="token-mix-metrics">
                       <div class="token-mix-metric">
@@ -277,7 +277,7 @@ export function OverviewView({
                             title="Cache hit rate"
                             body={
                               promptTokens > 0
-                                ? `Share of prompt tokens served from cache (${fmtTok(cache.cache_read_tokens)} read out of ${fmtTok(promptTokens)} prompt tokens).`
+                                ? "How much of your prompts was reused at a discount."
                                 : "No prompt tokens recorded in this filter."
                             }
                           />
@@ -301,7 +301,7 @@ export function OverviewView({
                             <span>Subagent share</span>
                             <RichTooltip
                               title="Subagent spend share"
-                              body={`Portion of estimated spend from subagent sessions (${fmtUsd(sub.subagent_cost_usd)} across ${fmtNum(sub.subagent_turns)} turns in ${fmtNum(sub.subagent_sessions)} sessions).`}
+                              body={`Subagents cost ${fmtUsd(sub.subagent_cost_usd)} across ${fmtNum(sub.subagent_sessions)} sessions.`}
                             />
                           </span>
                           <strong class="token-mix-metric-value">

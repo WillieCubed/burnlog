@@ -304,7 +304,8 @@ export function RoiView({
     [insights?.devices],
   );
 
-  const effTipBody = `Fuller bars cost less per ${copy.unit}, and the tick marks the median. Clay bars cost at least twice the median.`;
+  const unitWord = copy.unit === "hr" ? "hour" : copy.unit;
+  const effTipBody = `How cheap each ${unitWord} is compared with your other ${copy.tableTitle.toLowerCase()}.`;
 
   return (
     <div class="section-stack">
@@ -374,8 +375,8 @@ export function RoiView({
               title={copy.spendLabel}
               body={
                 metric === "hours" || metric === "outcomes"
-                  ? "API-equivalent token spend across all matched coding and non-coding projects in the selected window."
-                  : "API-equivalent token spend from sessions matched to local git repositories and their linked worktrees."
+                  ? "What this work would cost at API prices."
+                  : "What the work in your git repositories would cost at API prices."
               }
             />
           </div>
@@ -388,7 +389,7 @@ export function RoiView({
             <span>{copy.medianLabel}</span>
             <RichTooltip
               title={copy.medianLabel}
-              body={`Middle value of spend per ${copy.unit} across visible rows. Less skewed by outliers than the overall average.`}
+              body={`What a typical ${unitWord} costs.`}
             />
           </div>
           <div class="kpi-value">{medianRate !== null ? fmtUsd(medianRate) : "—"}</div>
@@ -443,8 +444,8 @@ export function RoiView({
                       sortDir={sortDir}
                       align="num"
                       tooltip={{
-                        title: "Attributed spend",
-                        body: "API-equivalent token spend from sessions attributed to this project.",
+                        title: "Spend",
+                        body: "What this work would cost at API prices.",
                       }}
                       onSort={handleSort}
                     />
@@ -454,7 +455,7 @@ export function RoiView({
                       sortKey={sortKey}
                       sortDir={sortDir}
                       tooltip={{
-                        title: `Relative ${copy.unit} efficiency`,
+                        title: "Efficiency",
                         body: effTipBody,
                       }}
                       onSort={handleSort}
@@ -474,8 +475,8 @@ export function RoiView({
                       sortDir={sortDir}
                       align="num"
                       tooltip={{
-                        title: `Spend per ${copy.unit}`,
-                        body: `Attributed spend divided by ${copy.volumeCol.toLowerCase()} in the selected date window.`,
+                        title: `Spend per ${unitWord}`,
+                        body: `What each ${unitWord} costs on average.`,
                       }}
                       onSort={handleSort}
                     />
@@ -489,7 +490,7 @@ export function RoiView({
                         metric === "commits"
                           ? {
                               title: "Spend per 100 net lines",
-                              body: "Attributed repository spend per 100 net lines changed across matched commits.",
+                              body: "What 100 new lines of code cost, less any lines deleted.",
                             }
                           : undefined
                       }
@@ -547,12 +548,12 @@ export function RoiView({
                               class="efficiency-meter"
                               title={
                                 rate !== null
-                                  ? `${Math.round(effPct)}% vs. median (${fmtUsd(rate)}/${copy.unit}${medianRate !== null ? `; 50% at ${fmtUsd(medianRate)}/${copy.unit}` : ""})`
+                                  ? `${fmtUsd(rate)} per ${unitWord}${medianRate !== null ? `, typical is ${fmtUsd(medianRate)}` : ""}`
                                   : `No ${copy.unit} data in range`
                               }
                               aria-label={
                                 rate !== null
-                                  ? `${Math.round(effPct)}% relative efficiency at ${fmtUsd(rate)} per ${copy.unit}`
+                                  ? `${isOutlier ? "Expensive" : "Typical"}, ${fmtUsd(rate)} per ${unitWord}`
                                   : `No ${copy.unit} data`
                               }
                             >

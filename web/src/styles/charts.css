@@ -479,6 +479,21 @@
   margin-inline: 2px;
 }
 
+.scatter-legend {
+  display: flex;
+  gap: 16px;
+  margin-bottom: 8px;
+  font-size: var(--wc-text-body-small);
+  color: var(--wc-on-surface-variant);
+}
+
+.scatter-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
 .dot-legend {
   display: inline-block;
   width: 7px;

@@ -260,7 +260,7 @@ export function SessionDetailPane({
                     <span>Context</span>
                     <RichTooltip
                       title="Context window"
-                      body={`Prompt tokens sent per turn, scaled up to ${fmtTok(visibleMaxCtx)} across the visible turns.`}
+                      body="How much the model had to reread on each turn."
                     />
                   </span>
                 </th>
