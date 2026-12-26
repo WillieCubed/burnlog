@@ -9,15 +9,36 @@ use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, now_ms};
 use burnlog_pricing::PricingResolver;
 use comfy_table::{ContentArrangement, Table, presets::UTF8_BORDERS_ONLY};
 
-use crate::cli::{FilterArgs, OutputFormat};
+use crate::cli::{FilterArgs, OutputFormat, RollupArgs};
 use crate::commands::{load_resolver, open_and_maybe_refresh};
-use crate::format::fmt_tokens;
+use crate::format::{csv_escape, fmt_tokens};
 
 pub(crate) fn run_statusline(cfg: &BurnlogConfig, format: OutputFormat) -> Result<()> {
     let store = match IndexStore::open_readonly(&cfg.index_path) {
         Ok(s) => s,
         Err(_) => {
-            println!("burnlog: no index");
+            match format {
+                OutputFormat::Json => {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "error": "no index",
+                            "today_usd": 0.0,
+                            "active_block_usd": 0.0,
+                            "burn_rate_usd_per_hr": 0.0,
+                            "active_block_turns": 0,
+                            "total_sessions": 0,
+                            "total_usd": 0.0,
+                        })
+                    );
+                }
+                OutputFormat::Csv => {
+                    println!(
+                        "today_usd,active_block_usd,burn_rate_usd_per_hr,active_block_turns,total_sessions,total_usd\n0.0000,0.0000,0.0000,0,0,0.0000"
+                    );
+                }
+                OutputFormat::Table => println!("burnlog: no index"),
+            }
             return Ok(());
         }
     };
@@ -45,17 +66,17 @@ pub(crate) fn run_statusline(cfg: &BurnlogConfig, format: OutputFormat) -> Resul
     Ok(())
 }
 
-pub(crate) fn run_rollup(cfg: &BurnlogConfig, gran: &str, args: &FilterArgs) -> Result<()> {
+pub(crate) fn run_rollup(cfg: &BurnlogConfig, gran: &str, args: &RollupArgs) -> Result<()> {
     let pricing = PricingResolver::load_default()?;
-    let store = open_and_maybe_refresh(cfg, &pricing, !args.no_refresh)?;
+    let store = open_and_maybe_refresh(cfg, &pricing, !args.filter.no_refresh)?;
     let report = query_rollup(
         &store,
         gran,
-        &args.to_filter(),
+        &args.filter.to_filter(),
         Some(&pricing),
         args.plan.as_deref(),
     )?;
-    match args.format {
+    match args.filter.format {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
         OutputFormat::Csv => {
             println!(
@@ -64,7 +85,7 @@ pub(crate) fn run_rollup(cfg: &BurnlogConfig, gran: &str, args: &FilterArgs) -> 
             for r in &report.rows {
                 println!(
                     "{},{},{},{},{},{},{},{},{},{},{:.6}",
-                    r.key,
+                    csv_escape(&r.key),
                     r.sessions,
                     r.turns,
                     r.tokens.input,
@@ -141,8 +162,8 @@ pub(crate) fn run_blocks(cfg: &BurnlogConfig, args: &FilterArgs) -> Result<()> {
             for b in &blocks {
                 println!(
                     "{},{},{},{},{},{:.4},{:.4},{:.4}",
-                    b.block_start_iso,
-                    b.block_end_iso,
+                    csv_escape(&b.block_start_iso),
+                    csv_escape(&b.block_end_iso),
                     b.is_active,
                     b.turns,
                     b.tokens,
@@ -199,7 +220,13 @@ pub(crate) fn run_report(
             for r in &rep.rows {
                 println!(
                     "{},{},{},{},{},{:.6},{:.2}",
-                    r.key, r.label, r.sessions, r.turns, r.tokens, r.cost_usd, r.share_pct
+                    csv_escape(&r.key),
+                    csv_escape(&r.label),
+                    r.sessions,
+                    r.turns,
+                    r.tokens,
+                    r.cost_usd,
+                    r.share_pct
                 );
             }
         }
@@ -248,12 +275,12 @@ pub(crate) fn run_top(
             for r in &rows {
                 println!(
                     "{},{},{},{},{},{},{:.4},{}",
-                    r.session_key,
-                    r.source,
-                    r.device_id,
-                    r.org,
-                    r.product,
-                    r.repo,
+                    csv_escape(&r.session_key),
+                    csv_escape(&r.source),
+                    csv_escape(&r.device_id),
+                    csv_escape(&r.org),
+                    csv_escape(&r.product),
+                    csv_escape(&r.repo),
                     r.cost_usd,
                     r.duration_active_ms / 1000
                 );
@@ -337,7 +364,7 @@ pub(crate) fn run_tools(cfg: &BurnlogConfig, args: &FilterArgs) -> Result<()> {
             for c in &rep.categories {
                 println!(
                     "{},{:.4},{:.2},{},{:.2},{:.2},{:.2},{:.2}",
-                    c.category,
+                    csv_escape(&c.category),
                     c.cost_usd,
                     c.share_pct,
                     c.calls,
@@ -393,7 +420,7 @@ pub(crate) fn run_bloat(cfg: &BurnlogConfig, limit: usize, filter: &FilterArgs) 
             for c in &rep.by_category {
                 println!(
                     "{},{:.4},{:.2},{},{:.2},{:.4}",
-                    c.category,
+                    csv_escape(&c.category),
                     c.attributed_bloat_usd,
                     c.share_of_total_pct,
                     c.calls,
@@ -458,7 +485,7 @@ pub(crate) fn run_roi(
             for r in rep.rows.iter().filter(|r| r.is_git_repo) {
                 println!(
                     "{},{},{:.2},{},{},{},{},{}",
-                    r.repo_label,
+                    csv_escape(&r.repo_label),
                     r.sessions,
                     r.spend_usd,
                     r.commits,
@@ -519,7 +546,13 @@ pub(crate) fn run_audit(cfg: &BurnlogConfig, no_refresh: bool, format: OutputFor
         OutputFormat::Csv => {
             println!("severity,kind,summary,detail");
             for f in &rep.findings {
-                println!("{},{},{:?},{:?}", f.severity, f.kind, f.summary, f.detail);
+                println!(
+                    "{},{},{},{}",
+                    csv_escape(&f.severity),
+                    csv_escape(&f.kind),
+                    csv_escape(&f.summary),
+                    csv_escape(&f.detail)
+                );
             }
         }
         OutputFormat::Table => {

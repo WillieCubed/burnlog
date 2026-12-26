@@ -23,24 +23,39 @@ pub(crate) struct Cli {
 
 #[derive(Debug, Args, Clone)]
 pub(crate) struct FilterArgs {
+    /// Include sessions on or after this date (UTC, YYYY-MM-DD)
     #[arg(long)]
     pub(crate) since: Option<String>,
+    /// Include sessions on or before this date (UTC, YYYY-MM-DD)
     #[arg(long)]
     pub(crate) until: Option<String>,
+    /// Restrict query to a single device ID
     #[arg(long)]
     pub(crate) device: Option<String>,
+    /// Restrict query to a single agent source (e.g. claude, codex, antigravity, gemini, copilot, opencode, lmstudio)
     #[arg(long)]
     pub(crate) source: Option<String>,
+    /// Filter turns by case-insensitive model substring
     #[arg(long)]
     pub(crate) model: Option<String>,
+    /// Include legacy or malformed sessions that have no timestamp
     #[arg(long)]
     pub(crate) include_undated: bool,
-    #[arg(long)]
-    pub(crate) plan: Option<String>,
+    /// Skip incremental log refresh and query the existing SQLite index
     #[arg(long)]
     pub(crate) no_refresh: bool,
+    /// Output format (table, json, or csv)
     #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
     pub(crate) format: OutputFormat,
+}
+
+#[derive(Debug, Args, Clone)]
+pub(crate) struct RollupArgs {
+    /// Subscription plan name from pricing.toml for utilization tracking
+    #[arg(long)]
+    pub(crate) plan: Option<String>,
+    #[command(flatten)]
+    pub(crate) filter: FilterArgs,
 }
 
 impl FilterArgs {
@@ -59,13 +74,13 @@ impl FilterArgs {
 #[derive(Debug, Subcommand)]
 pub(crate) enum Commands {
     /// Daily token spend and session rollup
-    Daily(FilterArgs),
+    Daily(RollupArgs),
     /// ISO-week token spend and session rollup
-    Weekly(FilterArgs),
+    Weekly(RollupArgs),
     /// Monthly token spend and session rollup
-    Monthly(FilterArgs),
+    Monthly(RollupArgs),
     /// Per-session token spend ranked by cost
-    Session(FilterArgs),
+    Session(RollupArgs),
     /// 5-hour billing window rollups and burn-rate projections
     Blocks(FilterArgs),
     /// Org, product, or repo attribution report with reconciliation check
