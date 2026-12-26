@@ -1,3 +1,13 @@
+.app-root {
+  --page-edge: var(--wc-space-group);
+}
+
+@media (max-width: 40rem) {
+  .app-root {
+    --page-edge: var(--wc-space-stack);
+  }
+}
+
 .topbar {
   container-type: inline-size;
   position: sticky;
@@ -36,7 +46,7 @@
 .topbar-inner {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 14px var(--wc-space-group);
+  padding: 14px var(--page-edge);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -47,7 +57,7 @@
   container: shell / inline-size;
   max-width: 1200px;
   margin: 0 auto;
-  padding: var(--wc-space-section) var(--wc-space-group) 64px;
+  padding: var(--wc-space-section) var(--page-edge) 64px;
   transition:
     max-width var(--wc-duration-transition) var(--wc-ease-standard),
     padding var(--wc-duration-transition) var(--wc-ease-standard);
@@ -130,10 +140,11 @@
     flex-direction: column;
     gap: 2px;
     min-width: 15rem;
-    padding: 8px;
-    background: var(--wc-panel);
+    /* The border counts toward the gap, so the 8px items sit 4px inside the 12px menu. */
+    padding: calc(var(--wc-space-related) - 1px);
+    background: var(--wc-card);
     border: 1px solid var(--wc-outline-variant);
-    border-radius: 20px;
+    border-radius: var(--wc-radius-xl);
     box-shadow: 0 8px 24px color-mix(in srgb, var(--wc-on-surface) 14%, transparent);
   }
 
@@ -144,6 +155,7 @@
   .nav button {
     gap: 12px;
     min-height: 44px;
+    border-radius: var(--wc-radius-lg);
     white-space: nowrap;
   }
 }
@@ -249,8 +261,8 @@
   }
 
   .view-head .filters {
-    margin-inline: calc(-1 * var(--wc-space-group));
-    padding-inline: var(--wc-space-group);
+    margin-inline: calc(-1 * var(--page-edge));
+    padding-inline: var(--page-edge);
   }
 }
 
@@ -268,6 +280,11 @@
   transition:
     border-color var(--wc-duration-effects) var(--wc-ease-effects),
     background-color var(--wc-duration-effects) var(--wc-ease-effects);
+}
+
+.filters input,
+.filters select {
+  height: 40px;
 }
 
 .filters select {
