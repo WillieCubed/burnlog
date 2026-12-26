@@ -180,6 +180,47 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: PricingCmd,
     },
+    /// Track local non-git deliverables and outcomes
+    Outcome {
+        #[command(subcommand)]
+        action: OutcomeCmd,
+    },
+    /// Import non-coding AI exports (ChatGPT, Claude web/desktop, Ollama) without prompt text
+    Import {
+        #[arg(long, value_enum)]
+        format: ImportFormat,
+        #[arg(long)]
+        path: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum ImportFormat {
+    Chatgpt,
+    ClaudeExport,
+    Ollama,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum OutcomeCmd {
+    /// Record a local non-git deliverable or outcome for a project
+    Add {
+        /// Project key (typically org/repo)
+        #[arg(long)]
+        project: String,
+        /// Outcome kind (e.g. doc, design, campaign, deck, memo)
+        #[arg(long)]
+        kind: String,
+        /// Short deliverable title
+        #[arg(long)]
+        title: String,
+        /// Number of deliverables represented by this entry
+        #[arg(long, default_value_t = 1)]
+        count: u64,
+        /// Optional UTC date (YYYY-MM-DD); defaults to today
+        #[arg(long)]
+        date: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -224,7 +265,11 @@ pub(crate) enum SyncCmd {
 #[derive(Debug, Subcommand)]
 pub(crate) enum PricingCmd {
     /// Fetch fresh LiteLLM and models.dev pricing snapshots into the local cache
-    Update,
+    Update {
+        /// Recompute stored turn costs and session rollups using the updated pricing cache
+        #[arg(long)]
+        reprice: bool,
+    },
     /// List known model prices (optionally filtered by substring)
     List {
         #[arg(long)]
