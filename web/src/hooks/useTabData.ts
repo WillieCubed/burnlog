@@ -34,7 +34,7 @@ export const TAB_TITLES: Record<Tab, string> = {
   projects: "Projects",
   sessions: "Sessions",
   bloat: "Bloat & Tools",
-  roi: "ROI & Devices",
+  roi: "Outcomes & Devices",
 };
 
 export const RANGE_PRESETS: { label: string; days: number | null }[] = [

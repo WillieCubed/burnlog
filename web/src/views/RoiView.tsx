@@ -1,8 +1,9 @@
 import { useMemo, useState } from "preact/hooks";
 import { DevicesResp, InsightsResp, OutcomesResp, RoiResp, fmtNum, fmtUsd } from "../api";
-import { RoiMetric, RoiScatterChart } from "../charts";
+import { RoiMetric, RoiScatterChart, ScatterRow } from "../charts";
 import { SortDir, SortHeader, TableSearch, toggleSort } from "../components/TableControls";
 import {
+  IconCheck,
   IconChevronRight,
   IconClock,
   IconDollar,
@@ -14,44 +15,64 @@ import {
 } from "../icons";
 import { RichTooltip, splitScopedLabel } from "../ui";
 
-function efficiencyPct(cost: number | null, medianCost: number | null): number {
+export function efficiencyPct(cost: number | null, medianCost: number | null): number {
   if (cost === null || !Number.isFinite(cost) || cost < 0) return 0;
   if (cost === 0) return 100;
   if (medianCost === null || !Number.isFinite(medianCost) || medianCost <= 0) return 50;
   return (medianCost / (medianCost + cost)) * 100;
 }
 
-function medianOf(values: number[]): number | null {
+export function medianOf(values: number[]): number | null {
   const valid = values.filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
   if (valid.length === 0) return null;
   const mid = Math.floor(valid.length / 2);
   return valid.length % 2 === 1 ? valid[mid] : (valid[mid - 1] + valid[mid]) / 2;
 }
 
-type RoiRow = RoiResp["rows"][number];
+interface ViewRow extends ScatterRow {
+  sessions: number;
+  cost_per_100_loc: number | null;
+  tracked_outcomes_count: number;
+  inferred_artifact_count: number;
+}
+
 type RoiSortKey = "repo_label" | "efficiency" | "spend_usd" | "volume" | "rate" | "extra";
 
-function metricRateOf(row: RoiRow, metric: RoiMetric): number | null {
+function defaultRoiMetric(roi: RoiResp): RoiMetric {
+  const nonGitSpend = Math.max(0, roi.total_all_spend_usd - roi.total_spend_usd);
+  const nonGitMajority =
+    roi.total_all_spend_usd > 0 && nonGitSpend > roi.total_all_spend_usd * 0.5;
+  return nonGitMajority || (roi.repos_scanned === 0 && roi.projects_total > 0)
+    ? "hours"
+    : "commits";
+}
+
+function metricRateOf(row: ViewRow, metric: RoiMetric): number | null {
   if (metric === "prs") return row.cost_per_merged_pr;
   if (metric === "hours") return row.cost_per_hour;
+  if (metric === "outcomes") return row.cost_per_deliverable ?? null;
   return row.cost_per_commit;
 }
 
-function metricVolumeOf(row: RoiRow, metric: RoiMetric): number {
+function metricVolumeOf(row: ViewRow, metric: RoiMetric): number {
   if (metric === "prs") return row.merged_prs;
   if (metric === "hours") return row.active_hours;
+  if (metric === "outcomes") return row.deliverables ?? 0;
   return row.commits;
 }
 
-function metricExtraOf(row: RoiRow, metric: RoiMetric): number | null {
+function metricExtraOf(row: ViewRow, metric: RoiMetric): number | null {
   if (metric === "prs") return row.commits;
   if (metric === "hours") return row.sessions;
+  if (metric === "outcomes") return row.active_hours;
   return row.cost_per_100_loc;
 }
 
 export function RoiView({
   roi,
   devices,
+  insights,
+  outcomes,
   orgLabels,
   syncingPrs,
   onSyncPrs,
@@ -66,9 +87,7 @@ export function RoiView({
   onSyncPrs: () => void;
   onOpenRepo: (repoLabel: string) => void;
 }) {
-  const [metric, setMetric] = useState<RoiMetric>(() =>
-    roi.repos_scanned === 0 && roi.projects_total > 0 ? "hours" : "commits",
-  );
+  const [metric, setMetric] = useState<RoiMetric>(() => defaultRoiMetric(roi));
   const [sortKey, setSortKey] = useState<RoiSortKey>("spend_usd");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [hoveredRepo, setHoveredRepo] = useState<string | null>(null);
@@ -80,16 +99,71 @@ export function RoiView({
     setSortDir(d);
   };
 
+  const roiViewRows: ViewRow[] = useMemo(
+    () =>
+      roi.rows.map((r) => ({
+        ...r,
+        deliverables: 0,
+        cost_per_deliverable: null,
+        tracked_outcomes_count: 0,
+        inferred_artifact_count: 0,
+      })),
+    [roi.rows],
+  );
+
+  const outcomeRows: ViewRow[] = useMemo(() => {
+    if (!outcomes) return [];
+    return outcomes.projects.map((p) => {
+      const deliverables = p.tracked_outcomes_count + p.inferred_artifact_count;
+      return {
+        repo_label: p.project_key,
+        is_git_repo: false,
+        sessions: p.sessions,
+        spend_usd: p.spend_usd,
+        active_hours: p.active_hours,
+        commits: 0,
+        merged_prs: 0,
+        deliverables,
+        cost_per_commit: null,
+        cost_per_100_loc: null,
+        cost_per_merged_pr: null,
+        cost_per_hour: p.active_hours > 0 ? p.spend_usd / p.active_hours : null,
+        cost_per_deliverable: deliverables > 0 ? p.spend_usd / deliverables : null,
+        net_loc: 0,
+        tracked_outcomes_count: p.tracked_outcomes_count,
+        inferred_artifact_count: p.inferred_artifact_count,
+      };
+    });
+  }, [outcomes]);
+
   const baseRows = useMemo(() => {
-    if (metric === "hours") return roi.rows;
-    return roi.rows.filter((r) => r.is_git_repo);
-  }, [roi.rows, metric]);
+    if (metric === "outcomes") return outcomeRows;
+    if (metric === "hours") return roiViewRows;
+    return roiViewRows.filter((r) => r.is_git_repo);
+  }, [roiViewRows, outcomeRows, metric]);
 
   const { medianRate, avgRate, kpiCount, kpiVolumeText, kpiSpend, kpiSpendSub } = useMemo(() => {
     const rates = baseRows
       .map((r) => metricRateOf(r, metric))
       .filter((v): v is number => v !== null && v > 0);
     const med = medianOf(rates);
+    if (metric === "outcomes") {
+      const tracked = outcomes?.total_tracked_outcomes ?? 0;
+      const inferred = outcomes?.total_inferred_artifacts ?? 0;
+      const totalDeliverables = tracked + inferred;
+      const totalSpend = outcomes?.total_spend_usd ?? 0;
+      return {
+        medianRate: med,
+        avgRate: totalDeliverables > 0 ? totalSpend / totalDeliverables : null,
+        kpiCount: outcomeRows.length,
+        kpiVolumeText:
+          tracked > 0
+            ? `${fmtNum(totalDeliverables)} total (${fmtNum(tracked)} tracked)`
+            : `${fmtNum(totalDeliverables)} inferred deliverables`,
+        kpiSpend: totalSpend,
+        kpiSpendSub: "Coding and non-coding projects",
+      };
+    }
     if (metric === "prs") {
       const prRows = baseRows.filter((r) => r.merged_prs > 0);
       const prSpend = prRows.reduce((acc, r) => acc + r.spend_usd, 0);
@@ -122,7 +196,7 @@ export function RoiView({
       kpiSpend: roi.total_spend_usd,
       kpiSpendSub: "Matched git repos",
     };
-  }, [baseRows, metric, roi]);
+  }, [baseRows, metric, roi, outcomes, outcomeRows.length]);
 
   const sortedRows = useMemo(() => {
     const mul = sortDir === "asc" ? 1 : -1;
@@ -197,19 +271,41 @@ export function RoiView({
             note: "Active hours compare both coding and non-coding projects on the same clock. Parallel agents can make hourly spend rise even when total time drops.",
             emptyMsg: "No projects matched indexed sessions in this window.",
           }
-        : {
-            entity: "Repository",
-            tableTitle: "Repositories",
-            countLabel: "Code repos",
-            spendLabel: "Code repo spend",
-            medianLabel: "Median per commit",
-            volumeCol: "Commits",
-            rateCol: "Per commit",
-            extraCol: "Per 100 LOC",
-            unit: "commit",
-            note: "Proxy metric — commit cadence varies across agents and repos, so cost per commit has no universal baseline. Compare within this slice or switch to Merged PRs or Active hours.",
-            emptyMsg: "No local git repositories matched indexed session paths.",
-          };
+        : metric === "outcomes"
+          ? {
+              entity: "Project",
+              tableTitle: "Projects",
+              countLabel: "Active projects",
+              spendLabel: "Total spend",
+              medianLabel: "Median per deliverable",
+              volumeCol: "Deliverables",
+              rateCol: "Per deliverable",
+              extraCol: "Active hrs",
+              unit: "deliverable",
+              note: "Deliverables combine manually tracked outcomes with inferred file edits and distinct commits. Compare coding and non-coding projects on the same basis.",
+              emptyMsg: "No deliverables or indexed projects matched this window.",
+            }
+          : {
+              entity: "Repository",
+              tableTitle: "Repositories",
+              countLabel: "Code repos",
+              spendLabel: "Code repo spend",
+              medianLabel: "Median per commit",
+              volumeCol: "Commits",
+              rateCol: "Per commit",
+              extraCol: "Per 100 LOC",
+              unit: "commit",
+              note: "Proxy metric — commit cadence varies across agents and repos, so cost per commit has no universal baseline. Compare within this slice or switch to Merged PRs, Active hours, or Deliverables.",
+              emptyMsg: "No local git repositories matched indexed session paths.",
+            };
+
+  const deviceSpendRows = useMemo(
+    () => (insights?.devices ? [...insights.devices].sort((a, b) => b.cost_usd - a.cost_usd) : []),
+    [insights?.devices],
+  );
+
+  const showOutcomeHint =
+    metric === "outcomes" && outcomes != null && outcomes.total_tracked_outcomes === 0;
 
   const effTipBody =
     medianRate !== null
@@ -225,6 +321,7 @@ export function RoiView({
               ["commits", "Commits", <IconGitCommit size={14} />],
               ["prs", "Merged PRs", <IconGitPullRequest size={14} />],
               ["hours", "Active hours", <IconClock size={14} />],
+              ["outcomes", "Deliverables", <IconCheck size={14} />],
             ] as const
           ).map(([id, label, icon]) => (
             <button
@@ -265,6 +362,8 @@ export function RoiView({
               <IconGitPullRequest size={14} />
             ) : metric === "hours" ? (
               <IconClock size={14} />
+            ) : metric === "outcomes" ? (
+              <IconCheck size={14} />
             ) : (
               <IconGitCommit size={14} />
             )}
@@ -280,7 +379,7 @@ export function RoiView({
             <RichTooltip
               title={copy.spendLabel}
               body={
-                metric === "hours"
+                metric === "hours" || metric === "outcomes"
                   ? "API-equivalent token spend across all matched coding and non-coding projects in the selected window."
                   : "API-equivalent token spend from sessions matched to local git repositories and their linked worktrees."
               }
@@ -304,6 +403,22 @@ export function RoiView({
           </div>
         </div>
       </div>
+
+      {showOutcomeHint && (
+        <div
+          class="card"
+          style="padding:14px 18px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;"
+        >
+          <span class="muted" style="font-size:13px;">
+            Showing inferred file edits and commits because no deliverables are tracked yet. Add
+            one with{" "}
+            <code class="mono" style="color:var(--wc-on-surface);">
+              burnlog outcome add --project &lt;key&gt; --kind doc --title &quot;...&quot;
+            </code>
+            .
+          </span>
+        </div>
+      )}
 
       {baseRows.length === 0 ? (
         <div class="card empty-state">{copy.emptyMsg}</div>
@@ -472,7 +587,14 @@ export function RoiView({
                             </div>
                           </td>
                           <td class="num">{fmtUsd(r.spend_usd)}</td>
-                          <td class="num">
+                          <td
+                            class="num"
+                            title={
+                              metric === "outcomes"
+                                ? `${fmtNum(r.tracked_outcomes_count)} tracked · ${fmtNum(r.inferred_artifact_count)} inferred`
+                                : undefined
+                            }
+                          >
                             {metric === "hours" ? fmtNum(volume, 1) : fmtNum(volume)}
                           </td>
                           <td class="num">{rate !== null ? fmtUsd(rate) : "—"}</td>
@@ -481,7 +603,9 @@ export function RoiView({
                               ? extra !== null
                                 ? fmtUsd(extra)
                                 : "—"
-                              : fmtNum(extra ?? 0)}
+                              : metric === "outcomes"
+                                ? fmtNum(extra ?? 0, 1)
+                                : fmtNum(extra ?? 0)}
                           </td>
                           <td class="row-chev-cell">
                             <IconChevronRight size={14} class="row-chev" />
@@ -504,36 +628,80 @@ export function RoiView({
           <span>Local device:</span>
           <strong class="mono">{devices.local_device}</strong>
         </p>
+
+        {deviceSpendRows.length > 0 && (
+          <div style="margin:14px 0 20px;">
+            <h3
+              class="muted"
+              style="margin:0 0 8px; font-size:var(--wc-text-label-medium); font-weight:600;"
+            >
+              Per-device spend
+            </h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Device</th>
+                    <th class="num">Share</th>
+                    <th class="num">Sessions</th>
+                    <th class="num">Active hrs</th>
+                    <th class="num">Spend</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {deviceSpendRows.map((d) => (
+                    <tr key={d.device_id}>
+                      <td class="mono">{d.device_id}</td>
+                      <td class="num">{fmtNum(d.share_pct, 1)}%</td>
+                      <td class="num">{fmtNum(d.sessions)}</td>
+                      <td class="num">{fmtNum(d.active_hours, 1)}</td>
+                      <td class="num">{fmtUsd(d.cost_usd)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        <h3
+          class="muted"
+          style="margin:0 0 8px; font-size:var(--wc-text-label-medium); font-weight:600;"
+        >
+          Sync peers
+        </h3>
         {devices.peers.length === 0 ? (
           <div class="empty-state" style="padding:20px;">
             No remote sync peers yet. Run{" "}
             <span class="mono">burnlog sync pull --peer &lt;host&gt;</span> or sync via folder/S3.
           </div>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Device</th>
-                <th>Transport</th>
-                <th>Endpoint</th>
-                <th class="num">Last sync</th>
-              </tr>
-            </thead>
-            <tbody>
-              {devices.peers.map((p) => (
-                <tr key={`${p.device_id}-${p.transport}`}>
-                  <td class="mono">{p.device_id}</td>
-                  <td>
-                    <span class="badge">{p.transport}</span>
-                  </td>
-                  <td class="mono muted">{p.endpoint}</td>
-                  <td class="num">
-                    {p.last_sync_ms > 0 ? new Date(p.last_sync_ms).toLocaleString() : "—"}
-                  </td>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Device</th>
+                  <th>Transport</th>
+                  <th>Endpoint</th>
+                  <th class="num">Last sync</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {devices.peers.map((p) => (
+                  <tr key={`${p.device_id}-${p.transport}`}>
+                    <td class="mono">{p.device_id}</td>
+                    <td>
+                      <span class="badge">{p.transport}</span>
+                    </td>
+                    <td class="mono muted">{p.endpoint}</td>
+                    <td class="num">
+                      {p.last_sync_ms > 0 ? new Date(p.last_sync_ms).toLocaleString() : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>
