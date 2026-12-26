@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { fmtNum, fmtTok, fmtUsd } from "../api";
+import { useElementSize } from "../hooks/useElementSize";
 import { RichTooltip } from "../ui";
 import { niceTokCeiling } from "./math";
 
@@ -22,6 +23,10 @@ export function ContextSawtoothChart({
   onSelectTurn?: (idx: number) => void;
 }) {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const [plotRef, { w: W }] = useElementSize<HTMLDivElement>(
+    { w: 760, h: height },
+    { w: 240, h: 1 },
+  );
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   useEffect(() => {
@@ -61,7 +66,6 @@ export function ContextSawtoothChart({
   const { ceiling, ticks } = useMemo(() => niceTokCeiling(maxCtx), [maxCtx]);
   const maxTurn = Math.max(entries.length - 1, 1);
 
-  const W = 760;
   const H = height;
   const padL = 52;
   const padR = 14;
@@ -78,14 +82,14 @@ export function ContextSawtoothChart({
     return sampled
       .map((p, i) => `${i === 0 ? "M" : "L"} ${xOf(p.idx).toFixed(1)} ${yOf(p.ctx).toFixed(1)}`)
       .join(" ");
-  }, [sampled, maxTurn, ceiling, plotH]);
+  }, [sampled, maxTurn, ceiling, plotW, plotH]);
 
   const areaPath = useMemo(() => {
     if (sampled.length === 0) return "";
     const first = sampled[0];
     const last = sampled[sampled.length - 1];
     return `${linePath} L ${xOf(last.idx).toFixed(1)} ${(padT + plotH).toFixed(1)} L ${xOf(first.idx).toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
-  }, [linePath, sampled, maxTurn, plotH]);
+  }, [linePath, sampled, maxTurn, plotW, plotH]);
 
   const compactionDots = useMemo(
     () => sampled.filter((p) => p.compacted).slice(0, 60),
@@ -115,13 +119,9 @@ export function ContextSawtoothChart({
 
   if (entries.length < 2) return null;
 
-  const xTickValues = [
-    0,
-    Math.round(maxTurn * 0.25),
-    Math.round(maxTurn * 0.5),
-    Math.round(maxTurn * 0.75),
-    maxTurn,
-  ];
+  const xTickValues = (W < 480 ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1]).map((f) =>
+    Math.round(maxTurn * f),
+  );
 
   return (
     <div class="card">
@@ -146,77 +146,79 @@ export function ContextSawtoothChart({
           </span>
         )}
       </div>
-      <svg
-        ref={svgRef}
-        viewBox={`0 0 ${W} ${H}`}
-        class="sawtooth-svg"
-        role="img"
-        aria-label="Context window tokens over turns"
-        onMouseMove={handleMove}
-        onMouseLeave={() => setHoverIdx(null)}
-        onClick={() => {
-          if (activePoint && onSelectTurn) onSelectTurn(activePoint.idx);
-        }}
-      >
-        {ticks.map((t) => {
-          const y = yOf(t);
-          return (
-            <g key={t}>
-              <line
-                x1={padL}
-                x2={W - padR}
-                y1={y}
-                y2={y}
-                class={t === 0 ? "svg-grid baseline" : "svg-grid"}
-              />
-              <text x={padL - 8} y={y + 4} text-anchor="end" class="svg-axis">
-                {t === 0 ? "0" : fmtTok(t)}
-              </text>
-            </g>
-          );
-        })}
-        <path d={areaPath} class="sawtooth-area" />
-        <path d={linePath} class="sawtooth-line" />
-        {compactionDots.map((p) => (
-          <circle
-            key={p.idx}
-            cx={xOf(p.idx)}
-            cy={yOf(p.ctx)}
-            r={2.5}
-            fill="var(--wc-chart-2)"
-          />
-        ))}
-        {activePoint && (
-          <g>
-            <line
-              x1={xOf(activePoint.idx)}
-              x2={xOf(activePoint.idx)}
-              y1={padT}
-              y2={padT + plotH}
-              class="sawtooth-crosshair"
-            />
+      <div ref={plotRef}>
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${W} ${H}`}
+          class="sawtooth-svg"
+          role="img"
+          aria-label="Context window tokens over turns"
+          onMouseMove={handleMove}
+          onMouseLeave={() => setHoverIdx(null)}
+          onClick={() => {
+            if (activePoint && onSelectTurn) onSelectTurn(activePoint.idx);
+          }}
+        >
+          {ticks.map((t) => {
+            const y = yOf(t);
+            return (
+              <g key={t}>
+                <line
+                  x1={padL}
+                  x2={W - padR}
+                  y1={y}
+                  y2={y}
+                  class={t === 0 ? "svg-grid baseline" : "svg-grid"}
+                />
+                <text x={padL - 8} y={y + 4} text-anchor="end" class="svg-axis">
+                  {t === 0 ? "0" : fmtTok(t)}
+                </text>
+              </g>
+            );
+          })}
+          <path d={areaPath} class="sawtooth-area" />
+          <path d={linePath} class="sawtooth-line" />
+          {compactionDots.map((p) => (
             <circle
-              cx={xOf(activePoint.idx)}
-              cy={yOf(activePoint.ctx)}
-              r={4.5}
-              fill={activePoint.compacted ? "var(--wc-chart-2)" : "var(--wc-chart-1)"}
-              stroke="var(--wc-card)"
-              stroke-width="2"
+              key={p.idx}
+              cx={xOf(p.idx)}
+              cy={yOf(p.ctx)}
+              r={2.5}
+              fill="var(--wc-chart-2)"
             />
-          </g>
-        )}
-        {xTickValues.map((idx, i) => (
-          <text
-            key={`${idx}-${i}`}
-            x={xOf(idx)}
-            y={H - 5}
-            text-anchor={i === 0 ? "start" : i === xTickValues.length - 1 ? "end" : "middle"}
-            class="svg-axis"
-          >
-            #{fmtNum(idx + 1)}
-          </text>
-        ))}
-      </svg>
+          ))}
+          {activePoint && (
+            <g>
+              <line
+                x1={xOf(activePoint.idx)}
+                x2={xOf(activePoint.idx)}
+                y1={padT}
+                y2={padT + plotH}
+                class="sawtooth-crosshair"
+              />
+              <circle
+                cx={xOf(activePoint.idx)}
+                cy={yOf(activePoint.ctx)}
+                r={4.5}
+                fill={activePoint.compacted ? "var(--wc-chart-2)" : "var(--wc-chart-1)"}
+                stroke="var(--wc-card)"
+                stroke-width="2"
+              />
+            </g>
+          )}
+          {xTickValues.map((idx, i) => (
+            <text
+              key={`${idx}-${i}`}
+              x={xOf(idx)}
+              y={H - 5}
+              text-anchor={i === 0 ? "start" : i === xTickValues.length - 1 ? "end" : "middle"}
+              class="svg-axis"
+            >
+              #{fmtNum(idx + 1)}
+            </text>
+          ))}
+        </svg>
+      </div>
     </div>
   );
 }

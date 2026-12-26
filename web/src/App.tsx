@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { fmtLongDate, fmtShortDate } from "./charts";
 import type { SortDir } from "./components/TableControls";
 import {
@@ -278,7 +278,8 @@ export function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
+  // A layout effect, so Escape pressed right after opening is not missed.
+  useLayoutEffect(() => {
     if (!menuOpen) return;
     const closeOutside = (e: Event) => {
       if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);

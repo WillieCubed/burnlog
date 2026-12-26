@@ -1,5 +1,5 @@
-import { RefObject } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { RefCallback } from "preact";
+import { useLayoutEffect, useState } from "preact/hooks";
 
 export interface ElementSize {
   w: number;
@@ -16,12 +16,12 @@ export interface ElementSize {
 export function useElementSize<T extends HTMLElement>(
   initial: ElementSize,
   min: ElementSize,
-): [RefObject<T>, ElementSize] {
-  const ref = useRef<T>(null);
+): [RefCallback<T>, ElementSize] {
+  // State rather than a ref object, so a container that appears after the first render is measured.
+  const [el, setEl] = useState<T | null>(null);
   const [size, setSize] = useState<ElementSize>(initial);
 
-  useEffect(() => {
-    const el = ref.current;
+  useLayoutEffect(() => {
     if (!el) return;
     const update = () => {
       const rect = el.getBoundingClientRect();
@@ -39,7 +39,7 @@ export function useElementSize<T extends HTMLElement>(
     }
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
-  }, [min.w, min.h]);
+  }, [el, min.w, min.h]);
 
-  return [ref, size];
+  return [setEl, size];
 }

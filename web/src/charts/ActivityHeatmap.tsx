@@ -1,5 +1,6 @@
 import { useMemo, useState } from "preact/hooks";
 import { InsightsResp, fmtNum, fmtUsd } from "../api";
+import { useElementSize } from "../hooks/useElementSize";
 import { RichTooltip } from "../ui";
 import { fmtLongDate, fmtShortDate } from "./math";
 
@@ -101,16 +102,16 @@ export function ActivityHeatmap({ insights }: { insights?: InsightsResp | null }
   const activeCell = hoveredIdx !== null ? grid[hoveredIdx] ?? null : null;
   const peakStart = fmtBlockStart(concurrency?.peak_block_start_iso ?? null);
 
-  const cellSize = 16;
-  const gap = 3;
-  const step = cellSize + gap;
+  const [plotRef, { w: W }] = useElementSize<HTMLDivElement>({ w: 491, h: 154 }, { w: 200, h: 1 });
   const padL = 34;
   const padT = 4;
   const padR = 4;
+  const gap = W < 400 ? 2 : 3;
+  const cellSize = (W - padL - padR - 23 * gap) / 24;
+  const step = cellSize + gap;
   const padB = 20;
   const gridW = 24 * cellSize + 23 * gap;
   const gridH = 7 * cellSize + 6 * gap;
-  const W = padL + gridW + padR;
   const H = padT + gridH + padB;
 
   return (
@@ -191,7 +192,7 @@ export function ActivityHeatmap({ insights }: { insights?: InsightsResp | null }
             )}
           </div>
 
-          <div class="heatmap-wrap">
+          <div ref={plotRef} class="heatmap-wrap">
             <svg
               viewBox={`0 0 ${W} ${H}`}
               class="heatmap-svg"
@@ -203,7 +204,7 @@ export function ActivityHeatmap({ insights }: { insights?: InsightsResp | null }
                 <text
                   key={day}
                   x={padL - 7}
-                  y={padT + wd * step + cellSize * 0.72}
+                  y={padT + wd * step + cellSize / 2 + 3.5}
                   text-anchor="end"
                   class="heatmap-axis"
                 >
@@ -227,7 +228,7 @@ export function ActivityHeatmap({ insights }: { insights?: InsightsResp | null }
                     y={y}
                     width={cellSize}
                     height={cellSize}
-                    rx={3}
+                    rx={Math.min(3, cellSize / 4)}
                     class={`heatmap-cell heat-lvl-${lvl}${isActive ? " active" : ""}`}
                     tabIndex={0}
                     aria-label={aria}
