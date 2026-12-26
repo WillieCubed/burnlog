@@ -20,7 +20,7 @@ use crate::classify::{
 };
 use crate::{AdapterContext, SourceAdapter, SourceTarget, check_file_cursor, open_buffered_reader};
 
-pub const PARSER_VERSION: u32 = 1;
+pub const PARSER_VERSION: u32 = 2;
 
 static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -133,12 +133,18 @@ impl SourceAdapter for CodexAdapter {
         let mut prev_total: Option<[u64; 5]> = None;
         let mut seen_response_ids: HashSet<String> = HashSet::new();
         let mut pending_tools: HashMap<String, (i64, usize)> = HashMap::new();
-        let mut turn_tools: Vec<ToolCallRecord> = Vec::new();
         let mut all_tools: Vec<ToolCallRecord> = Vec::new();
+        // Track each tool call's candidate turn index in both turn streams so we only
+        // assign `turn_id` after final turn selection and avoid orphaned `tool_calls`.
+        let mut tool_bindings: Vec<(Option<usize>, Option<usize>)> = Vec::new();
+        let mut unassigned_token_tools: Vec<usize> = Vec::new();
+        let mut unassigned_usage_tools: Vec<usize> = Vec::new();
         let mut token_count_turns: Vec<TurnRecord> = Vec::new();
         let mut usage_record_turns: Vec<TurnRecord> = Vec::new();
         let mut timestamps: Vec<i64> = Vec::new();
         let mut turn_seq = 0u64;
+        let mut event_user_prompts = 0u64;
+        let mut response_user_prompts = 0u64;
         let mut bytes_read = 0u64;
         let mut session_key = make_session_key(&ctx.device_id, "codex", &native_id);
 
@@ -163,7 +169,10 @@ impl SourceAdapter for CodexAdapter {
             let is_tool = line.contains("\"function_call")
                 || line.contains("\"custom_tool_call")
                 || line.contains("\"local_shell_call\"");
-            if !is_metric && !is_tool {
+            let is_user = line.contains("\"user_message\"")
+                || line.contains("\"role\":\"user\"")
+                || line.contains("\"role\": \"user\"");
+            if !is_metric && !is_tool && !is_user {
                 continue;
             }
             // Avoid allocating multi-MB JSON DOM trees solely to measure giant tool outputs
@@ -175,22 +184,16 @@ impl SourceAdapter for CodexAdapter {
                     let rest = &line[pos + 11..];
                     if let Some(end) = rest.find('"') {
                         let cid = &rest[..end];
-                        if let Some((_t0, idx)) = pending_tools.remove(cid) {
-                            let target_tc =
-                                if idx < turn_tools.len() && turn_tools[idx].call_id == cid {
-                                    Some(&mut turn_tools[idx])
-                                } else {
-                                    all_tools.iter_mut().rev().find(|tc| tc.call_id == cid)
-                                };
-                            if let Some(tc) = target_tc {
-                                if is_img {
-                                    tc.image_bytes = tc.image_bytes.saturating_add(raw_len);
-                                } else {
-                                    tc.output_bytes = tc.output_bytes.saturating_add(raw_len);
-                                }
-                                tc.est_injected_tokens =
-                                    estimate_injected_tokens(tc.output_bytes, tc.image_bytes);
+                        if let Some((_t0, idx)) = pending_tools.remove(cid)
+                            && let Some(tc) = all_tools.get_mut(idx)
+                        {
+                            if is_img {
+                                tc.image_bytes = tc.image_bytes.saturating_add(raw_len);
+                            } else {
+                                tc.output_bytes = tc.output_bytes.saturating_add(raw_len);
                             }
+                            tc.est_injected_tokens =
+                                estimate_injected_tokens(tc.output_bytes, tc.image_bytes);
                         }
                     }
                 }
@@ -253,6 +256,11 @@ impl SourceAdapter for CodexAdapter {
                 "response_item" => {
                     let pt = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
                     match pt {
+                        "message"
+                            if payload.get("role").and_then(|v| v.as_str()) == Some("user") =>
+                        {
+                            response_user_prompts += 1;
+                        }
                         "function_call" | "custom_tool_call" | "local_shell_call" => {
                             let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or(pt);
                             let raw_arg = payload
@@ -276,10 +284,10 @@ impl SourceAdapter for CodexAdapter {
                                 .get("call_id")
                                 .and_then(|v| v.as_str())
                                 .map(str::to_string)
-                                .unwrap_or_else(|| format!("c-{}-{}", turn_seq, turn_tools.len()));
-                            let idx = turn_tools.len();
+                                .unwrap_or_else(|| format!("c-{}-{}", turn_seq, all_tools.len()));
+                            let idx = all_tools.len();
                             pending_tools.insert(call_id.clone(), (ts, idx));
-                            turn_tools.push(ToolCallRecord {
+                            all_tools.push(ToolCallRecord {
                                 session_key: session_key.clone(),
                                 turn_id: format!("pending:{turn_seq}"),
                                 call_id,
@@ -297,6 +305,9 @@ impl SourceAdapter for CodexAdapter {
                                 is_sleep_wait: cls.is_sleep_wait,
                                 git_commit_sha: None,
                             });
+                            tool_bindings.push((None, None));
+                            unassigned_token_tools.push(idx);
+                            unassigned_usage_tools.push(idx);
                         }
                         "function_call_output" | "custom_tool_call_output" => {
                             if let Some(cid) = payload.get("call_id").and_then(|v| v.as_str())
@@ -306,13 +317,7 @@ impl SourceAdapter for CodexAdapter {
                                     .get("output")
                                     .map(measure_payload_bytes)
                                     .unwrap_or((0, 0));
-                                let target_tc =
-                                    if idx < turn_tools.len() && turn_tools[idx].call_id == cid {
-                                        Some(&mut turn_tools[idx])
-                                    } else {
-                                        all_tools.iter_mut().rev().find(|tc| tc.call_id == cid)
-                                    };
-                                if let Some(tc) = target_tc {
+                                if let Some(tc) = all_tools.get_mut(idx) {
                                     tc.output_bytes = tc.output_bytes.saturating_add(out_b);
                                     tc.image_bytes = tc.image_bytes.saturating_add(img_b);
                                     tc.est_injected_tokens =
@@ -327,7 +332,10 @@ impl SourceAdapter for CodexAdapter {
                     }
                 }
                 "event_msg" => {
-                    if payload.get("type").and_then(|v| v.as_str()) == Some("token_count") {
+                    let et = payload.get("type").and_then(|v| v.as_str());
+                    if et == Some("user_message") {
+                        event_user_prompts += 1;
+                    } else if et == Some("token_count") {
                         let info = payload.get("info").unwrap_or(&serde_json::Value::Null);
                         if let Some(m) = info.get("model").and_then(|v| v.as_str()) {
                             let nm = normalize_model(Some(m));
@@ -337,39 +345,41 @@ impl SourceAdapter for CodexAdapter {
                         }
                         let last = info.get("last_token_usage").filter(|v| !v.is_null());
                         let tot = info.get("total_token_usage").filter(|v| !v.is_null());
-                        let delta_arr = if let Some(l) = last {
-                            if let Some(t) = tot {
-                                prev_total = Some(read_codex_arr(t));
-                            }
-                            Some(read_codex_arr(l))
-                        } else if let Some(t) = tot {
+                        // Codex repeats `last_token_usage` on heartbeat/rate-limit events where
+                        // `total_token_usage` has not advanced; skip those duplicates.
+                        let delta_arr = if let Some(t) = tot {
                             let cur = read_codex_arr(t);
-                            let d = if let Some(prev) = prev_total {
-                                [
-                                    cur[0].saturating_sub(prev[0]),
-                                    cur[1].saturating_sub(prev[1]),
-                                    cur[2].saturating_sub(prev[2]),
-                                    cur[3].saturating_sub(prev[3]),
-                                    cur[4].saturating_sub(prev[4]),
-                                ]
+                            if prev_total.is_some_and(|prev| prev == cur) {
+                                None
                             } else {
-                                cur
-                            };
-                            prev_total = Some(cur);
-                            Some(d)
+                                let prev = prev_total;
+                                prev_total = Some(cur);
+                                if let Some(l) = last {
+                                    Some(read_codex_arr(l))
+                                } else if let Some(prev) = prev {
+                                    Some([
+                                        cur[0].saturating_sub(prev[0]),
+                                        cur[1].saturating_sub(prev[1]),
+                                        cur[2].saturating_sub(prev[2]),
+                                        cur[3].saturating_sub(prev[3]),
+                                        cur[4].saturating_sub(prev[4]),
+                                    ])
+                                } else {
+                                    Some(cur)
+                                }
+                            }
                         } else {
-                            None
+                            last.map(read_codex_arr)
                         };
                         if let Some(d) = delta_arr {
                             let tokens = codex_arr_to_tokens(d);
                             if tokens.total() > 0 {
                                 turn_seq += 1;
                                 let tid = format!("t-{turn_seq}");
-                                for mut tc in turn_tools.drain(..) {
-                                    tc.turn_id = tid.clone();
-                                    all_tools.push(tc);
+                                let t_idx = token_count_turns.len();
+                                for idx in unassigned_token_tools.drain(..) {
+                                    tool_bindings[idx].0 = Some(t_idx);
                                 }
-                                pending_tools.retain(|_, (_, _)| false);
                                 let (cost, unpriced) =
                                     match pricing.cost(&active_model, &tokens, None) {
                                         Some(c) => (c, false),
@@ -408,12 +418,12 @@ impl SourceAdapter for CodexAdapter {
                         .unwrap_or_else(|| active_model.clone());
                     let u = payload.get("usage").unwrap_or(&serde_json::Value::Null);
                     let tokens = codex_arr_to_tokens(read_codex_arr(u));
-                    if tokens.total() > 0 || !turn_tools.is_empty() {
+                    if tokens.total() > 0 || !unassigned_usage_tools.is_empty() {
                         turn_seq += 1;
                         let tid = format!("u-{turn_seq}");
-                        for mut tc in turn_tools.drain(..) {
-                            tc.turn_id = tid.clone();
-                            all_tools.push(tc);
+                        let u_idx = usage_record_turns.len();
+                        for idx in unassigned_usage_tools.drain(..) {
+                            tool_bindings[idx].1 = Some(u_idx);
                         }
                         let (cost, unpriced) = match pricing.cost(&rec_model, &tokens, None) {
                             Some(c) => (c, false),
@@ -442,22 +452,38 @@ impl SourceAdapter for CodexAdapter {
             }
         }
 
-        // Flush trailing tool calls if any remained unattached.
-        if !turn_tools.is_empty() {
-            let tid = format!("t-tail-{}", turn_seq + 1);
-            for mut tc in turn_tools.drain(..) {
-                tc.turn_id = tid.clone();
-                all_tools.push(tc);
-            }
-        }
-
         // Codex emits BOTH `event_msg.token_count` and `token_usage_record` for the same API
         // calls. Prefer `token_count` when present (matches cumulative totals with zero gaps)
         // and fall back to `token_usage_record` only for sessions without `token_count`.
-        let turns = if !token_count_turns.is_empty() {
+        let use_token_count = !token_count_turns.is_empty();
+        let turns = if use_token_count {
             token_count_turns
         } else {
             usage_record_turns
+        };
+
+        // Remap every tool call to the surviving turn's effective ID (request_key when present,
+        // matching `IndexStore::apply_batch_in_tx`), attaching trailing calls to the last turn.
+        let last_eff_turn_id = turns.last().map(effective_turn_id);
+        for (i, tc) in all_tools.iter_mut().enumerate() {
+            let bound = if use_token_count {
+                tool_bindings[i].0
+            } else {
+                tool_bindings[i].1
+            };
+            if let Some(ti) = bound.filter(|&ti| ti < turns.len()) {
+                tc.turn_id = effective_turn_id(&turns[ti]).to_string();
+            } else if let Some(last_tid) = last_eff_turn_id {
+                tc.turn_id = last_tid.to_string();
+            } else {
+                tc.turn_id = format!("t-tail-{}", turn_seq + 1);
+            }
+        }
+
+        let user_prompts = if event_user_prompts > 0 {
+            event_user_prompts
+        } else {
+            response_user_prompts
         };
 
         let total_cost: f64 = turns.iter().map(|t| t.cost_usd).sum();
@@ -507,7 +533,7 @@ impl SourceAdapter for CodexAdapter {
                 is_local_model: false,
                 raw_extra_json,
                 work_mode: None,
-                user_prompts: 0,
+                user_prompts,
             }]
         } else {
             Vec::new()
@@ -534,6 +560,13 @@ impl SourceAdapter for CodexAdapter {
             tool_calls: all_tools,
             replace_sessions,
         }))
+    }
+}
+
+fn effective_turn_id(t: &TurnRecord) -> &str {
+    match t.request_key.as_deref() {
+        Some(rk) if !rk.is_empty() => rk,
+        _ => t.turn_id.as_str(),
     }
 }
 
@@ -684,5 +717,97 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(batch.turns.len(), 1);
+    }
+
+    #[test]
+    fn binds_tool_calls_to_surviving_turn_and_guards_stale_last_token_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let fp = dir
+            .path()
+            .join("rollout-tools-11111111-2222-3333-4444-777777777777.jsonl");
+        std::fs::write(
+            &fp,
+            concat!(
+                "{\"type\":\"session_meta\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-2222-3333-4444-777777777777\",\"cwd\":\"/workspace/org-a/repo-a\",\"model\":\"model-a\"}}\n",
+                "{\"type\":\"event_msg\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"payload\":{\"type\":\"user_message\",\"message\":\"do work\"}}\n",
+                "{\"type\":\"response_item\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"payload\":{\"type\":\"message\",\"role\":\"user\"}}\n",
+                "{\"type\":\"response_item\",\"timestamp\":\"2026-01-01T00:00:02Z\",\"payload\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"shell\",\"arguments\":\"{\\\"cmd\\\":\\\"cargo test\\\"}\"}}\n",
+                "{\"type\":\"token_usage_record\",\"timestamp\":\"2026-01-01T00:00:03Z\",\"payload\":{\"response_id\":\"resp-1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":500,\"cached_input_tokens\":100,\"output_tokens\":50}}}\n",
+                "{\"type\":\"response_item\",\"timestamp\":\"2026-01-01T00:00:04Z\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"ok\"}}\n",
+                "{\"type\":\"event_msg\",\"timestamp\":\"2026-01-01T00:00:05Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":500,\"cached_input_tokens\":100,\"output_tokens\":50},\"total_token_usage\":{\"input_tokens\":500,\"cached_input_tokens\":100,\"output_tokens\":50}}}}\n",
+                "{\"type\":\"event_msg\",\"timestamp\":\"2026-01-01T00:00:06Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":500,\"cached_input_tokens\":100,\"output_tokens\":50},\"total_token_usage\":{\"input_tokens\":500,\"cached_input_tokens\":100,\"output_tokens\":50}}}}\n"
+            ),
+        )
+        .unwrap();
+        let mut models = BTreeMap::new();
+        models.insert(
+            "model-a".into(),
+            ModelPrice {
+                input_per_m: Some(2.0),
+                output_per_m: Some(10.0),
+                cache_read_per_m: Some(0.2),
+                ..Default::default()
+            },
+        );
+        let pricing = PricingResolver::from_models(models);
+        let ctx = AdapterContext {
+            device_id: "dev".into(),
+            local_home: "/workspace".into(),
+        };
+        let b = CodexAdapter
+            .parse_incremental(
+                &SourceTarget {
+                    path: fp,
+                    extra_hint: None,
+                },
+                None,
+                &pricing,
+                &ctx,
+            )
+            .unwrap()
+            .unwrap();
+        // Second token_count has identical total_token_usage, so it must be ignored.
+        assert_eq!(b.turns.len(), 1);
+        assert_eq!(b.tool_calls.len(), 1);
+        assert_eq!(b.tool_calls[0].turn_id, b.turns[0].turn_id);
+        assert_eq!(b.tool_calls[0].duration_ms, Some(2000));
+        assert_eq!(b.sessions[0].user_prompts, 1);
+    }
+
+    #[test]
+    fn remaps_tool_calls_to_request_key_when_only_usage_records_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let fp = dir
+            .path()
+            .join("rollout-usage-11111111-2222-3333-4444-888888888888.jsonl");
+        std::fs::write(
+            &fp,
+            concat!(
+                "{\"type\":\"session_meta\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-2222-3333-4444-888888888888\",\"cwd\":\"/workspace/org-a/repo-a\",\"model\":\"model-a\"}}\n",
+                "{\"type\":\"response_item\",\"timestamp\":\"2026-01-01T00:00:02Z\",\"payload\":{\"type\":\"function_call\",\"call_id\":\"c2\",\"name\":\"shell\",\"arguments\":\"{\\\"cmd\\\":\\\"git status\\\"}\"}}\n",
+                "{\"type\":\"token_usage_record\",\"timestamp\":\"2026-01-01T00:00:03Z\",\"payload\":{\"response_id\":\"resp-only-1\",\"model\":\"model-a\",\"usage\":{\"input_tokens\":300,\"output_tokens\":20}}}\n"
+            ),
+        )
+        .unwrap();
+        let pricing = PricingResolver::from_models(BTreeMap::new());
+        let ctx = AdapterContext {
+            device_id: "dev".into(),
+            local_home: "/workspace".into(),
+        };
+        let b = CodexAdapter
+            .parse_incremental(
+                &SourceTarget {
+                    path: fp,
+                    extra_hint: None,
+                },
+                None,
+                &pricing,
+                &ctx,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(b.turns.len(), 1);
+        assert_eq!(b.turns[0].request_key.as_deref(), Some("resp-only-1"));
+        assert_eq!(b.tool_calls[0].turn_id, "resp-only-1");
     }
 }

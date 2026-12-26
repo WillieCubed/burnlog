@@ -101,12 +101,35 @@ impl IndexStore {
                     is_error, is_ci_poll, is_ci_log, is_sleep_wait, git_commit_sha
                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
                 ON CONFLICT(session_key, call_id) DO UPDATE SET
-                    duration_ms = COALESCE(excluded.duration_ms, tool_calls.duration_ms),
+                    turn_id = CASE WHEN excluded.turn_id != '' THEN excluded.turn_id ELSE tool_calls.turn_id END,
+                    tool_name = CASE WHEN excluded.tool_name != '' THEN excluded.tool_name ELSE tool_calls.tool_name END,
+                    category = CASE WHEN excluded.category != '' THEN excluded.category ELSE tool_calls.category END,
+                    timestamp_ms = CASE
+                        WHEN tool_calls.timestamp_ms > 0 AND excluded.tool_name = '' THEN tool_calls.timestamp_ms
+                        WHEN excluded.timestamp_ms > 0 THEN excluded.timestamp_ms
+                        ELSE tool_calls.timestamp_ms
+                    END,
+                    duration_ms = COALESCE(
+                        excluded.duration_ms,
+                        tool_calls.duration_ms,
+                        CASE
+                            WHEN excluded.tool_name = ''
+                                 AND excluded.timestamp_ms > 0
+                                 AND tool_calls.timestamp_ms > 0
+                                 AND excluded.timestamp_ms >= tool_calls.timestamp_ms
+                                 AND (excluded.timestamp_ms - tool_calls.timestamp_ms) <= 1800000
+                            THEN excluded.timestamp_ms - tool_calls.timestamp_ms
+                            ELSE NULL
+                        END
+                    ),
                     input_bytes = MAX(excluded.input_bytes, tool_calls.input_bytes),
                     output_bytes = MAX(excluded.output_bytes, tool_calls.output_bytes),
                     image_bytes = MAX(excluded.image_bytes, tool_calls.image_bytes),
                     est_injected_tokens = MAX(excluded.est_injected_tokens, tool_calls.est_injected_tokens),
                     is_error = MAX(excluded.is_error, tool_calls.is_error),
+                    is_ci_poll = MAX(excluded.is_ci_poll, tool_calls.is_ci_poll),
+                    is_ci_log = MAX(excluded.is_ci_log, tool_calls.is_ci_log),
+                    is_sleep_wait = MAX(excluded.is_sleep_wait, tool_calls.is_sleep_wait),
                     git_commit_sha = COALESCE(excluded.git_commit_sha, tool_calls.git_commit_sha)",
             )?;
             for tc in &batch.tool_calls {
@@ -211,30 +234,67 @@ impl IndexStore {
         Ok(())
     }
 
-    /// Recompute `sessions.total_cost_usd`, `started_at_ms`, and `ended_at_ms` from `turns`
-    /// for sessions touched by incremental appends (e.g. Claude subagents folded into parent).
+    /// Recompute `sessions.total_cost_usd`, `started_at_ms`, `ended_at_ms`, and
+    /// `duration_active_ms` from all `turns` for sessions touched by incremental appends
+    /// (e.g. Claude subagents folded into parent).
     pub fn recompute_session_rollups(&mut self, session_keys: &[String]) -> Result<()> {
         if session_keys.is_empty() {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
-        let mut stmt = tx.prepare_cached(
+        let mut agg_stmt = tx.prepare_cached(
+            "WITH ordered AS (
+                SELECT
+                    cost_usd,
+                    timestamp_ms,
+                    LAG(timestamp_ms) OVER (ORDER BY timestamp_ms ASC) AS prev_ts
+                FROM turns
+                WHERE session_key = ?1
+            )
+            SELECT
+                COUNT(*),
+                SUM(cost_usd),
+                MIN(CASE WHEN timestamp_ms > 0 THEN timestamp_ms END),
+                MAX(CASE WHEN timestamp_ms > 0 THEN timestamp_ms END),
+                COALESCE(SUM(
+                    CASE
+                        WHEN prev_ts > 0 AND timestamp_ms > prev_ts AND (timestamp_ms - prev_ts) <= 900000
+                        THEN timestamp_ms - prev_ts
+                        ELSE 0
+                    END
+                ), 0)
+            FROM ordered",
+        )?;
+        let mut upd_stmt = tx.prepare_cached(
             "UPDATE sessions SET
-                total_cost_usd = COALESCE((SELECT SUM(cost_usd) FROM turns WHERE session_key = ?1), total_cost_usd),
-                started_at_ms = COALESCE(
-                    (SELECT MIN(timestamp_ms) FROM turns WHERE session_key = ?1 AND timestamp_ms > 0),
-                    started_at_ms
-                ),
-                ended_at_ms = COALESCE(
-                    (SELECT MAX(timestamp_ms) FROM turns WHERE session_key = ?1 AND timestamp_ms > 0),
-                    ended_at_ms
-                )
+                total_cost_usd = ?2,
+                started_at_ms = COALESCE(?3, started_at_ms),
+                ended_at_ms = COALESCE(?4, ended_at_ms),
+                duration_active_ms = MAX(duration_active_ms, ?5)
              WHERE session_key = ?1",
         )?;
         for sk in session_keys {
-            stmt.execute(params![sk])?;
+            let (count, sum_cost, min_ts, max_ts, active_ms): (
+                i64,
+                Option<f64>,
+                Option<i64>,
+                Option<i64>,
+                i64,
+            ) = agg_stmt.query_row(params![sk], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            if count > 0 {
+                upd_stmt.execute(params![
+                    sk,
+                    sum_cost.unwrap_or(0.0),
+                    min_ts,
+                    max_ts,
+                    active_ms.max(0),
+                ])?;
+            }
         }
-        drop(stmt);
+        drop(agg_stmt);
+        drop(upd_stmt);
         tx.commit()?;
         Ok(())
     }
@@ -325,5 +385,163 @@ impl IndexStore {
             ],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{SessionRecord, TokenCounts, ToolCallRecord, TurnRecord};
+
+    #[test]
+    fn partial_tool_call_upsert_preserves_metadata_and_computes_duration() {
+        let mut store = IndexStore::open_in_memory().unwrap();
+        let base = ParseBatch {
+            cursor: None,
+            sessions: vec![SessionRecord {
+                session_key: "dev:claude:s1".into(),
+                device_id: "dev".into(),
+                source: "claude".into(),
+                native_id: "s1".into(),
+                parent_session_key: None,
+                title_redacted: None,
+                cwd_primary: None,
+                org: None,
+                project: None,
+                repo: None,
+                started_at_ms: 1000,
+                ended_at_ms: 1000,
+                duration_active_ms: 0,
+                total_cost_usd: 0.1,
+                is_local_model: false,
+                raw_extra_json: None,
+                work_mode: None,
+                user_prompts: 1,
+            }],
+            turns: vec![],
+            tool_calls: vec![ToolCallRecord {
+                session_key: "dev:claude:s1".into(),
+                turn_id: "m1".into(),
+                call_id: "tu1".into(),
+                tool_name: "Bash".into(),
+                category: "ci_polling".into(),
+                timestamp_ms: 1000,
+                duration_ms: None,
+                input_bytes: 20,
+                output_bytes: 0,
+                image_bytes: 0,
+                est_injected_tokens: 0,
+                is_error: false,
+                is_ci_poll: true,
+                is_ci_log: false,
+                is_sleep_wait: false,
+                git_commit_sha: None,
+            }],
+            replace_sessions: vec![],
+        };
+        let partial = ParseBatch {
+            cursor: None,
+            sessions: vec![],
+            turns: vec![],
+            tool_calls: vec![ToolCallRecord {
+                session_key: "dev:claude:s1".into(),
+                turn_id: String::new(),
+                call_id: "tu1".into(),
+                tool_name: String::new(),
+                category: String::new(),
+                timestamp_ms: 5500,
+                duration_ms: None,
+                input_bytes: 0,
+                output_bytes: 128,
+                image_bytes: 0,
+                est_injected_tokens: 32,
+                is_error: true,
+                is_ci_poll: false,
+                is_ci_log: false,
+                is_sleep_wait: false,
+                git_commit_sha: None,
+            }],
+            replace_sessions: vec![],
+        };
+        store.upsert_parse_batch(&base).unwrap();
+        store.upsert_parse_batch(&partial).unwrap();
+
+        let tcs = store.list_tool_calls_for_session("dev:claude:s1").unwrap();
+        assert_eq!(tcs.len(), 1);
+        assert_eq!(tcs[0].turn_id, "m1");
+        assert_eq!(tcs[0].tool_name, "Bash");
+        assert_eq!(tcs[0].category, "ci_polling");
+        assert_eq!(tcs[0].timestamp_ms, 1000);
+        assert_eq!(tcs[0].duration_ms, Some(4500));
+        assert_eq!(tcs[0].input_bytes, 20);
+        assert_eq!(tcs[0].output_bytes, 128);
+        assert!(tcs[0].is_error);
+        assert!(tcs[0].is_ci_poll);
+    }
+
+    #[test]
+    fn recompute_session_rollups_computes_cost_bounds_and_active_duration() {
+        let mut store = IndexStore::open_in_memory().unwrap();
+        let make_turn = |tid: &str, ts: i64, cost: f64| TurnRecord {
+            session_key: "dev:claude:s2".into(),
+            turn_id: tid.into(),
+            parent_turn_id: None,
+            model: "model-a".into(),
+            timestamp_ms: ts,
+            cwd: None,
+            tokens: TokenCounts {
+                input: 10,
+                output: 5,
+                ..Default::default()
+            },
+            cost_usd: cost,
+            is_unpriced: false,
+            duration_ms: None,
+            is_sidechain: false,
+            request_key: None,
+        };
+        let batch = ParseBatch {
+            cursor: None,
+            sessions: vec![SessionRecord {
+                session_key: "dev:claude:s2".into(),
+                device_id: "dev".into(),
+                source: "claude".into(),
+                native_id: "s2".into(),
+                parent_session_key: None,
+                title_redacted: None,
+                cwd_primary: None,
+                org: None,
+                project: None,
+                repo: None,
+                started_at_ms: 0,
+                ended_at_ms: 0,
+                duration_active_ms: 0,
+                total_cost_usd: 0.0,
+                is_local_model: false,
+                raw_extra_json: None,
+                work_mode: None,
+                user_prompts: 0,
+            }],
+            // Gap between 60s and 2000s exceeds 900s cap, so active duration is 59s + 30s = 89s.
+            turns: vec![
+                make_turn("t0", 0, 0.1),
+                make_turn("t1", 1_000, 0.2),
+                make_turn("t2", 60_000, 0.3),
+                make_turn("t3", 2_000_000, 0.4),
+                make_turn("t4", 2_030_000, 0.5),
+            ],
+            tool_calls: vec![],
+            replace_sessions: vec![],
+        };
+        store.upsert_parse_batch(&batch).unwrap();
+        store
+            .recompute_session_rollups(&["dev:claude:s2".into()])
+            .unwrap();
+
+        let s = store.list_sessions(Some("dev")).unwrap().remove(0);
+        assert!((s.total_cost_usd - 1.5).abs() < 1e-9);
+        assert_eq!(s.started_at_ms, 1_000);
+        assert_eq!(s.ended_at_ms, 2_030_000);
+        assert_eq!(s.duration_active_ms, 89_000);
     }
 }

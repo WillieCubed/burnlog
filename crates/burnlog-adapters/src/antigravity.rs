@@ -13,7 +13,7 @@ use walkdir::WalkDir;
 
 use crate::classify::{active_duration_ms, normalize_model, parse_timestamp_str};
 use crate::protobuf::{parse_gen_metadata, parse_step_timestamp_ms};
-use crate::{AdapterContext, SourceAdapter, SourceTarget, check_file_cursor};
+use crate::{AdapterContext, SourceAdapter, SourceTarget, check_sqlite_cursor};
 
 pub const PARSER_VERSION: u32 = 2;
 
@@ -65,7 +65,7 @@ impl SourceAdapter for AntigravityAdapter {
         pricing: &PricingResolver,
         ctx: &AdapterContext,
     ) -> Result<Option<ParseBatch>> {
-        let Some(state) = check_file_cursor(self.id(), &target.path, cursor, PARSER_VERSION)?
+        let Some(state) = check_sqlite_cursor(self.id(), &target.path, cursor, PARSER_VERSION)?
         else {
             return Ok(None);
         };
@@ -298,4 +298,203 @@ fn load_summary_hints(db_path: &Path) -> HashMap<String, String> {
         }
     }
     map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burnlog_pricing::ModelPrice;
+    use rusqlite::Connection;
+    use std::collections::BTreeMap;
+
+    fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
+        loop {
+            let mut b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v != 0 {
+                b |= 0x80;
+            }
+            out.push(b);
+            if v == 0 {
+                break;
+            }
+        }
+    }
+
+    fn encode_field_varint(num: u32, v: u64, out: &mut Vec<u8>) {
+        encode_varint((num as u64) << 3, out);
+        encode_varint(v, out);
+    }
+
+    fn encode_field_bytes(num: u32, data: &[u8], out: &mut Vec<u8>) {
+        encode_varint(((num as u64) << 3) | 2, out);
+        encode_varint(data.len() as u64, out);
+        out.extend_from_slice(data);
+    }
+
+    struct GenMetaFixture<'a> {
+        model: &'a str,
+        inp: u64,
+        out_total: u64,
+        reason: u64,
+        text: u64,
+        cr: u64,
+        req_id: &'a str,
+        step_idx: i64,
+    }
+
+    fn make_gen_meta_blob(f: GenMetaFixture<'_>) -> Vec<u8> {
+        let mut usage = Vec::new();
+        encode_field_varint(2, f.inp, &mut usage);
+        encode_field_varint(3, f.out_total, &mut usage);
+        encode_field_varint(5, f.cr, &mut usage);
+        encode_field_varint(9, f.reason, &mut usage);
+        encode_field_varint(10, f.text, &mut usage);
+
+        let mut dur = Vec::new();
+        encode_field_varint(1, 1, &mut dur);
+        encode_field_varint(2, 500_000_000, &mut dur);
+
+        let mut kv_req = Vec::new();
+        encode_field_bytes(1, b"request_id", &mut kv_req);
+        encode_field_bytes(2, f.req_id.as_bytes(), &mut kv_req);
+
+        let mut kv_step = Vec::new();
+        encode_field_bytes(1, b"last_step_index", &mut kv_step);
+        encode_field_bytes(2, f.step_idx.to_string().as_bytes(), &mut kv_step);
+
+        let mut inner = Vec::new();
+        encode_field_bytes(4, &usage, &mut inner);
+        encode_field_bytes(11, &dur, &mut inner);
+        encode_field_bytes(19, f.model.as_bytes(), &mut inner);
+        encode_field_bytes(20, &kv_req, &mut inner);
+        encode_field_bytes(20, &kv_step, &mut inner);
+
+        let mut top = Vec::new();
+        encode_field_bytes(1, &inner, &mut top);
+        top
+    }
+
+    fn make_step_meta_blob(secs: u64) -> Vec<u8> {
+        let mut ts = Vec::new();
+        encode_field_varint(1, secs, &mut ts);
+        let mut meta = Vec::new();
+        encode_field_bytes(1, &ts, &mut meta);
+        meta
+    }
+
+    #[test]
+    fn discovers_parses_and_detects_wal_sibling_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ag_dir = dir.path().join(".gemini/antigravity");
+        let conv_dir = ag_dir.join("conversations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+
+        let sum_db = ag_dir.join("conversation_summaries.db");
+        {
+            let conn = Connection::open(&sum_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT,
+                    workspace_uris TEXT,
+                    parent_conversation_id TEXT,
+                    last_modified_time TEXT
+                );
+                INSERT INTO conversation_summaries VALUES (
+                    'conv-1',
+                    '[\"file:///workspace/org-a/repo-a\"]',
+                    'parent-1',
+                    '2026-01-01T00:00:10Z'
+                );",
+            )
+            .unwrap();
+        }
+
+        let conv_db = conv_dir.join("conv-1.db");
+        {
+            let conn = Connection::open(&conv_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE steps (idx INTEGER, metadata BLOB);
+                 CREATE TABLE gen_metadata (idx INTEGER, data BLOB);",
+            )
+            .unwrap();
+            let step_blob = make_step_meta_blob(1_767_225_605);
+            let gen_blob = make_gen_meta_blob(GenMetaFixture {
+                model: "model-a",
+                inp: 1000,
+                out_total: 300,
+                reason: 100,
+                text: 200,
+                cr: 500,
+                req_id: "req-1",
+                step_idx: 0,
+            });
+            conn.execute("INSERT INTO steps VALUES (0, ?1)", [step_blob])
+                .unwrap();
+            conn.execute("INSERT INTO gen_metadata VALUES (0, ?1)", [gen_blob])
+                .unwrap();
+        }
+
+        let roots = DiscoveryRoots::under(dir.path());
+        let adapter = AntigravityAdapter;
+        let targets = adapter.discover(&roots).unwrap();
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].extra_hint.is_some());
+
+        let mut models = BTreeMap::new();
+        models.insert(
+            "model-a".into(),
+            ModelPrice {
+                input_per_m: Some(1.0),
+                output_per_m: Some(2.0),
+                cache_read_per_m: Some(0.1),
+                ..Default::default()
+            },
+        );
+        let pricing = PricingResolver::from_models(models);
+        let ctx = AdapterContext {
+            device_id: "dev".into(),
+            local_home: "/workspace".into(),
+        };
+
+        let b1 = adapter
+            .parse_incremental(&targets[0], None, &pricing, &ctx)
+            .unwrap()
+            .unwrap();
+        assert_eq!(b1.turns.len(), 1);
+        assert_eq!(b1.turns[0].tokens.input, 1000);
+        assert_eq!(b1.turns[0].tokens.output, 200);
+        assert_eq!(b1.turns[0].tokens.reasoning, 100);
+        assert_eq!(b1.turns[0].tokens.cache_read, 500);
+        assert_eq!(b1.turns[0].duration_ms, Some(1500));
+        assert_eq!(b1.turns[0].timestamp_ms, 1_767_225_605_000);
+        assert_eq!(
+            b1.sessions[0].parent_session_key.as_deref(),
+            Some("dev:antigravity:parent-1")
+        );
+        assert_eq!(
+            b1.sessions[0].cwd_primary.as_deref(),
+            Some("~/org-a/repo-a")
+        );
+
+        let cur = b1.cursor.unwrap();
+        // Unchanged DB + no WAL should skip.
+        assert!(
+            adapter
+                .parse_incremental(&targets[0], Some(&cur), &pricing, &ctx)
+                .unwrap()
+                .is_none()
+        );
+
+        // Creating/growing `-wal` without touching the main `.db` must trigger a reparse.
+        std::fs::write(conv_dir.join("conv-1.db-wal"), vec![1u8; 4096]).unwrap();
+        let b2 = adapter
+            .parse_incremental(&targets[0], Some(&cur), &pricing, &ctx)
+            .unwrap();
+        assert!(b2.is_some());
+        assert_eq!(
+            b2.unwrap().cursor.unwrap().size_bytes,
+            cur.size_bytes + 4096
+        );
+    }
 }

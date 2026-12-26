@@ -15,7 +15,7 @@ use walkdir::WalkDir;
 use crate::classify::{active_duration_ms, normalize_model, parse_timestamp_ms};
 use crate::{AdapterContext, SourceAdapter, SourceTarget, check_file_cursor, open_buffered_reader};
 
-pub const PARSER_VERSION: u32 = 1;
+pub const PARSER_VERSION: u32 = 2;
 
 pub struct GeminiAdapter;
 
@@ -146,10 +146,14 @@ impl SourceAdapter for GeminiAdapter {
         let session_key = make_session_key(&ctx.device_id, "gemini", &session_id);
         let mut turns = Vec::new();
         let mut timestamps = Vec::new();
+        let mut user_prompts = 0u64;
         for (idx, mid) in msg_order.iter().enumerate() {
             let Some(m) = msgs_by_id.get(mid) else {
                 continue;
             };
+            if m.get("type").and_then(|v| v.as_str()) == Some("user") {
+                user_prompts += 1;
+            }
             let ts = parse_timestamp_ms(m.get("timestamp"));
             let eff_ts = if ts > 0 { ts } else { fallback_ts };
             if eff_ts > 0 {
@@ -231,7 +235,7 @@ impl SourceAdapter for GeminiAdapter {
                 is_local_model: false,
                 raw_extra_json: None,
                 work_mode: None,
-                user_prompts: 0,
+                user_prompts,
             }]
         } else {
             Vec::new()
