@@ -1,21 +1,24 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use burnlog_adapters::{AdapterContext, run_indexer};
 use burnlog_analytics::{QueryFilter, query_report};
 use burnlog_attribution::ManifestResolver;
 use burnlog_core::{
-    BurnlogConfig, DevicesConfig, DiscoveryRoots, IndexStore, ProjectsManifest, config_dir,
+    BurnlogConfig, DevicesConfig, DiscoveryRoots, IndexStore, OutcomeRecord, ProjectsManifest,
+    TokenCounts, config_dir, now_ms,
 };
 use burnlog_pricing::{PricingResolver, pricing_cache_path, update_pricing_cache};
 use burnlog_sync::{
-    export_bundle_zstd, import_legacy_v03, pull_folder, pull_s3_peer, pull_ssh, push_folder,
-    push_s3,
+    export_bundle_zstd, import_chatgpt_export, import_claude_web_export, import_legacy_v03,
+    import_ollama_export, pull_folder, pull_s3_peer, pull_ssh, push_folder, push_s3,
 };
 use comfy_table::{Cell, Table, presets::UTF8_BORDERS_ONLY};
 
-use crate::cli::{PricingCmd, SyncCmd};
+use crate::cli::{ImportFormat, OutcomeCmd, PricingCmd, SyncCmd};
 use crate::commands::open_and_maybe_refresh;
 use crate::format::fmt_opt;
 
@@ -37,6 +40,12 @@ pub(crate) fn run_refresh(cfg: &BurnlogConfig) -> Result<()> {
         stats.tool_calls_written,
         stats.elapsed_ms
     );
+    if stats.files_errored > 0 {
+        eprintln!(
+            "warning: {} file(s) failed to parse (see warnings above)",
+            stats.files_errored
+        );
+    }
     Ok(())
 }
 
@@ -340,7 +349,12 @@ pub(crate) fn run_doctor(cfg: &BurnlogConfig) -> Result<()> {
         let state = if path.exists() { "ok" } else { "missing" };
         println!("  root {:<12} {:<8} {}", name, state, path.display());
     }
-    let claude_settings = roots.home.join(".claude").join("settings.json");
+    let claude_dir = roots
+        .claude_projects
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| roots.home.join(".claude"));
+    let claude_settings = claude_dir.join("settings.json");
     if let Ok(raw) = std::fs::read_to_string(&claude_settings)
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
         && let Some(days) = val.get("cleanupPeriodDays").and_then(|v| v.as_u64())
@@ -370,15 +384,35 @@ pub(crate) fn run_doctor(cfg: &BurnlogConfig) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn run_pricing(action: PricingCmd) -> Result<()> {
+pub(crate) fn run_pricing(cfg: &BurnlogConfig, action: PricingCmd) -> Result<()> {
     match action {
-        PricingCmd::Update => {
+        PricingCmd::Update { reprice } => {
             let snap = update_pricing_cache()?;
             println!(
                 "updated pricing cache ({} models) at {}",
                 snap.models.len(),
                 pricing_cache_path().display()
             );
+            if reprice {
+                if !cfg.index_path.is_file() {
+                    println!(
+                        "no index found at {} (skipping reprice)",
+                        cfg.index_path.display()
+                    );
+                    return Ok(());
+                }
+                let pricing = PricingResolver::load_default()?;
+                let mut store = IndexStore::open(&cfg.index_path)?;
+                let stats = reprice_store(&mut store, &pricing)?;
+                println!(
+                    "repriced {} / {} non-local turns across {} sessions ({} newly priced, {} still unpriced)",
+                    stats.turns_updated,
+                    stats.turns_scanned,
+                    stats.sessions_touched,
+                    stats.newly_priced,
+                    stats.still_unpriced
+                );
+            }
         }
         PricingCmd::List { filter, limit } => {
             let pricing = PricingResolver::load_default()?;
@@ -427,4 +461,352 @@ pub(crate) fn run_pricing(action: PricingCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+struct RepriceStats {
+    turns_scanned: usize,
+    turns_updated: usize,
+    sessions_touched: usize,
+    newly_priced: usize,
+    still_unpriced: usize,
+}
+
+fn reprice_store(store: &mut IndexStore, pricing: &PricingResolver) -> Result<RepriceStats> {
+    let mut stats = RepriceStats {
+        turns_scanned: 0,
+        turns_updated: 0,
+        sessions_touched: 0,
+        newly_priced: 0,
+        still_unpriced: 0,
+    };
+    let mut updates: Vec<(String, String, f64, bool)> = Vec::new();
+    let mut touched_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    {
+        let mut stmt = store.conn().prepare(
+            "SELECT t.session_key, t.turn_id, t.model,
+                    t.input_tokens, t.output_tokens, t.cache_read_tokens,
+                    t.cache_write_5m_tokens, t.cache_write_1h_tokens, t.reasoning_tokens,
+                    t.cost_usd, t.is_unpriced
+             FROM turns t
+             LEFT JOIN sessions s ON s.session_key = t.session_key
+             WHERE COALESCE(s.is_local_model, 0) = 0",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                TokenCounts {
+                    input: r.get::<_, i64>(3)?.max(0) as u64,
+                    output: r.get::<_, i64>(4)?.max(0) as u64,
+                    cache_read: r.get::<_, i64>(5)?.max(0) as u64,
+                    cache_write_5m: r.get::<_, i64>(6)?.max(0) as u64,
+                    cache_write_1h: r.get::<_, i64>(7)?.max(0) as u64,
+                    reasoning: r.get::<_, i64>(8)?.max(0) as u64,
+                },
+                r.get::<_, f64>(9)?,
+                r.get::<_, i32>(10)? != 0,
+            ))
+        })?;
+        for row in rows {
+            let (sk, tid, model, tokens, old_cost, old_unpriced) = row?;
+            stats.turns_scanned += 1;
+            let (new_cost, new_unpriced) =
+                pricing.reprice_cost(&model, &tokens, None, Some(old_cost));
+            if new_unpriced {
+                stats.still_unpriced += 1;
+            } else if old_unpriced {
+                stats.newly_priced += 1;
+            }
+            if (new_cost - old_cost).abs() > 1e-12 || new_unpriced != old_unpriced {
+                touched_set.insert(sk.clone());
+                updates.push((sk, tid, new_cost, new_unpriced));
+            }
+        }
+    }
+
+    if !updates.is_empty() {
+        let conn = store.conn();
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut upd = tx.prepare_cached(
+                "UPDATE turns SET cost_usd = ?1, is_unpriced = ?2 WHERE session_key = ?3 AND turn_id = ?4",
+            )?;
+            for (sk, tid, cost, unpriced) in &updates {
+                upd.execute((*cost, *unpriced as i32, sk.as_str(), tid.as_str()))?;
+            }
+        }
+        tx.commit()?;
+        stats.turns_updated = updates.len();
+    }
+
+    let touched: Vec<String> = touched_set.into_iter().collect();
+    stats.sessions_touched = touched.len();
+    if !touched.is_empty() {
+        store.recompute_session_rollups(&touched)?;
+    }
+    Ok(stats)
+}
+
+pub(crate) fn run_outcome(cfg: &BurnlogConfig, action: OutcomeCmd) -> Result<()> {
+    match action {
+        OutcomeCmd::Add {
+            project,
+            kind,
+            title,
+            count,
+            date,
+        } => {
+            let project_key = project.trim();
+            let kind_val = kind.trim();
+            let title_val = title.trim();
+            if project_key.is_empty() {
+                anyhow::bail!("--project must not be empty");
+            }
+            if kind_val.is_empty() {
+                anyhow::bail!("--kind must not be empty");
+            }
+            if title_val.is_empty() {
+                anyhow::bail!("--title must not be empty");
+            }
+            let occurred_ms = match date.as_deref() {
+                Some(raw) => parse_outcome_date_ms(raw)?,
+                None => now_ms(),
+            };
+            let id = make_outcome_id(project_key, kind_val, title_val, occurred_ms, count);
+            let record = OutcomeRecord {
+                id: id.clone(),
+                project_key: project_key.to_string(),
+                kind: kind_val.to_string(),
+                title: title_val.to_string(),
+                occurred_ms,
+                count,
+                source: "manual".to_string(),
+                metadata: None,
+            };
+            let store = IndexStore::open(&cfg.index_path)?;
+            store.insert_outcome(&record)?;
+            println!("recorded outcome {id}: {project_key} [{kind_val}] x{count} ({title_val})");
+        }
+    }
+    Ok(())
+}
+
+fn parse_outcome_date_ms(raw: &str) -> Result<i64> {
+    let parts: Vec<&str> = raw.trim().split('-').collect();
+    if parts.len() != 3 {
+        anyhow::bail!("invalid --date '{raw}' (expected YYYY-MM-DD)");
+    }
+    let y: i64 = parts[0]
+        .parse()
+        .with_context(|| format!("invalid year in --date '{raw}'"))?;
+    let m: i64 = parts[1]
+        .parse()
+        .with_context(|| format!("invalid month in --date '{raw}'"))?;
+    let d: i64 = parts[2]
+        .parse()
+        .with_context(|| format!("invalid day in --date '{raw}'"))?;
+    if !(1..=12).contains(&m) {
+        anyhow::bail!("invalid month in --date '{raw}'");
+    }
+    let leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+    let max_day = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => unreachable!(),
+    };
+    if !(1..=max_day).contains(&d) {
+        anyhow::bail!("invalid calendar date in --date '{raw}'");
+    }
+    // Howard Hinnant's civil-to-days conversion (UTC noon so the date sits inside [00:00, 23:59]).
+    let y_adj = y - i64::from(m <= 2);
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Ok(days * 86_400_000 + 43_200_000)
+}
+
+fn make_outcome_id(
+    project_key: &str,
+    kind: &str,
+    title: &str,
+    occurred_ms: i64,
+    count: u64,
+) -> String {
+    let mut h = DefaultHasher::new();
+    project_key.hash(&mut h);
+    kind.hash(&mut h);
+    title.hash(&mut h);
+    occurred_ms.hash(&mut h);
+    count.hash(&mut h);
+    format!("manual-{occurred_ms}-{:016x}", h.finish())
+}
+
+pub(crate) fn run_import(cfg: &BurnlogConfig, format: ImportFormat, path: &Path) -> Result<()> {
+    let mut store = IndexStore::open(&cfg.index_path)?;
+    let (label, summary) = match format {
+        ImportFormat::Chatgpt => (
+            "chatgpt",
+            import_chatgpt_export(&mut store, &cfg.device_id, path)?,
+        ),
+        ImportFormat::ClaudeExport => (
+            "claude-export",
+            import_claude_web_export(&mut store, &cfg.device_id, path)?,
+        ),
+        ImportFormat::Ollama => (
+            "ollama",
+            import_ollama_export(&mut store, &cfg.device_id, path)?,
+        ),
+    };
+    println!(
+        "imported {label} export from {}: {} sessions, {} turns",
+        path.display(),
+        summary.sessions,
+        summary.turns
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use burnlog_core::{ParseBatch, SessionRecord, TurnRecord};
+    use burnlog_pricing::ModelPrice;
+
+    #[test]
+    fn outcome_date_parser_validates_format() {
+        assert!(parse_outcome_date_ms("2026-11-10").is_ok());
+        assert!(parse_outcome_date_ms("2026-13-01").is_err());
+        assert!(parse_outcome_date_ms("not-a-date").is_err());
+    }
+
+    #[test]
+    fn load_resolver_propagates_explicit_manifest_error() {
+        let missing = PathBuf::from("/tmp/definitely-missing-burnlog-manifest-xyz.toml");
+        assert!(crate::commands::load_resolver(Some(&missing)).is_err());
+    }
+
+    #[test]
+    fn reprice_store_updates_non_local_turns_and_skips_local_models() {
+        let mut store = IndexStore::open_in_memory().unwrap();
+        store
+            .upsert_parse_batch(&ParseBatch {
+                sessions: vec![
+                    SessionRecord {
+                        session_key: "dev-a:claude:s1".into(),
+                        device_id: "dev-a".into(),
+                        source: "claude".into(),
+                        native_id: "s1".into(),
+                        parent_session_key: None,
+                        title_redacted: None,
+                        cwd_primary: None,
+                        org: None,
+                        project: None,
+                        repo: None,
+                        started_at_ms: 1000,
+                        ended_at_ms: 2000,
+                        duration_active_ms: 1000,
+                        total_cost_usd: 0.0,
+                        is_local_model: false,
+                        raw_extra_json: None,
+                        work_mode: None,
+                        user_prompts: 1,
+                    },
+                    SessionRecord {
+                        session_key: "dev-a:ollama:l1".into(),
+                        device_id: "dev-a".into(),
+                        source: "ollama".into(),
+                        native_id: "l1".into(),
+                        parent_session_key: None,
+                        title_redacted: None,
+                        cwd_primary: None,
+                        org: None,
+                        project: None,
+                        repo: None,
+                        started_at_ms: 1000,
+                        ended_at_ms: 2000,
+                        duration_active_ms: 1000,
+                        total_cost_usd: 0.0,
+                        is_local_model: true,
+                        raw_extra_json: None,
+                        work_mode: None,
+                        user_prompts: 1,
+                    },
+                ],
+                turns: vec![
+                    TurnRecord {
+                        session_key: "dev-a:claude:s1".into(),
+                        turn_id: "t1".into(),
+                        parent_turn_id: None,
+                        model: "model-a".into(),
+                        timestamp_ms: 1000,
+                        cwd: None,
+                        tokens: TokenCounts {
+                            input: 1_000_000,
+                            output: 0,
+                            ..Default::default()
+                        },
+                        cost_usd: 0.0,
+                        is_unpriced: true,
+                        duration_ms: None,
+                        is_sidechain: false,
+                        request_key: None,
+                    },
+                    TurnRecord {
+                        session_key: "dev-a:ollama:l1".into(),
+                        turn_id: "t1".into(),
+                        parent_turn_id: None,
+                        model: "local-m1".into(),
+                        timestamp_ms: 1000,
+                        cwd: None,
+                        tokens: TokenCounts {
+                            input: 5_000,
+                            ..Default::default()
+                        },
+                        cost_usd: 0.0,
+                        is_unpriced: false,
+                        duration_ms: None,
+                        is_sidechain: false,
+                        request_key: None,
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let mut models = BTreeMap::new();
+        models.insert(
+            "model-a".into(),
+            ModelPrice {
+                input_per_m: Some(4.0),
+                output_per_m: Some(12.0),
+                ..Default::default()
+            },
+        );
+        let pricing = PricingResolver::from_models(models);
+        let stats = reprice_store(&mut store, &pricing).unwrap();
+        assert_eq!(stats.turns_scanned, 1);
+        assert_eq!(stats.turns_updated, 1);
+        assert_eq!(stats.newly_priced, 1);
+        assert_eq!(stats.still_unpriced, 0);
+
+        let cloud_turns = store.list_turns_for_session("dev-a:claude:s1").unwrap();
+        assert!((cloud_turns[0].cost_usd - 4.0).abs() < 1e-9);
+        assert!(!cloud_turns[0].is_unpriced);
+        let local_turns = store.list_turns_for_session("dev-a:ollama:l1").unwrap();
+        assert!(!local_turns[0].is_unpriced);
+        let sessions = store.list_sessions(None).unwrap();
+        let cloud_sess = sessions
+            .iter()
+            .find(|s| s.session_key == "dev-a:claude:s1")
+            .unwrap();
+        assert!((cloud_sess.total_cost_usd - 4.0).abs() < 1e-9);
+    }
 }

@@ -21,14 +21,20 @@ pub(crate) fn open_and_maybe_refresh(
             device_id: cfg.device_id.clone(),
             local_home: burnlog_core::local_home(),
         };
-        let _stats = run_indexer(&mut store, &roots, pricing, &ctx)?;
+        let stats = run_indexer(&mut store, &roots, pricing, &ctx)?;
+        if stats.files_errored > 0 {
+            eprintln!(
+                "warning: {} file(s) failed to parse during refresh",
+                stats.files_errored
+            );
+        }
     }
     Ok(store)
 }
 
-pub(crate) fn load_resolver(manifest_path: Option<&PathBuf>) -> ManifestResolver {
+pub(crate) fn load_resolver(manifest_path: Option<&PathBuf>) -> Result<ManifestResolver> {
     let manifest = if let Some(p) = manifest_path {
-        ProjectsManifest::load(p).unwrap_or_default()
+        ProjectsManifest::load(p)?
     } else {
         ProjectsManifest::load_default()
             .map(|(_, m)| m)
@@ -36,5 +42,5 @@ pub(crate) fn load_resolver(manifest_path: Option<&PathBuf>) -> ManifestResolver
     };
     let mut resolver = ManifestResolver::new(manifest);
     resolver.discover_local_git_remotes();
-    resolver
+    Ok(resolver)
 }

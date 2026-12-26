@@ -57,6 +57,8 @@ fn main() -> Result<()> {
             no_refresh,
         } => commands::ops::run_group(&cfg, manifest.as_ref(), no_refresh),
         Commands::Doctor => commands::ops::run_doctor(&cfg),
-        Commands::Pricing { action } => commands::ops::run_pricing(action),
+        Commands::Pricing { action } => commands::ops::run_pricing(&cfg, action),
+        Commands::Outcome { action } => commands::ops::run_outcome(&cfg, action),
+        Commands::Import { format, path } => commands::ops::run_import(&cfg, format, &path),
     }
 }

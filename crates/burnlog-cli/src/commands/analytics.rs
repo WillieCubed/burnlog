@@ -211,7 +211,7 @@ pub(crate) fn run_report(
 ) -> Result<()> {
     let pricing = PricingResolver::load_default()?;
     let store = open_and_maybe_refresh(cfg, &pricing, !filter.no_refresh)?;
-    let resolver = load_resolver(manifest);
+    let resolver = load_resolver(manifest)?;
     let rep = query_report(&store, &resolver, level, &filter.to_filter())?;
     match filter.format {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
@@ -266,7 +266,7 @@ pub(crate) fn run_top(
 ) -> Result<()> {
     let pricing = PricingResolver::load_default()?;
     let store = open_and_maybe_refresh(cfg, &pricing, !filter.no_refresh)?;
-    let resolver = load_resolver(manifest);
+    let resolver = load_resolver(manifest)?;
     let rows = query_top(&store, &resolver, &filter.to_filter(), limit)?;
     match filter.format {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rows)?),
@@ -474,7 +474,7 @@ pub(crate) fn run_roi(
 ) -> Result<()> {
     let pricing = PricingResolver::load_default()?;
     let mut store = open_and_maybe_refresh(cfg, &pricing, !filter.no_refresh)?;
-    let resolver = load_resolver(manifest);
+    let resolver = load_resolver(manifest)?;
     let rep = query_roi(&mut store, &resolver, &filter.to_filter(), with_prs)?;
     match filter.format {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
