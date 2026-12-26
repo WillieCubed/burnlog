@@ -10,7 +10,7 @@ Thank you for contributing to `burnlog`.
 ## Checks before opening a pull request
 
 ```bash
-cd web && npm ci && npm run typecheck && npm run build
+cd web && npm ci && npm run typecheck && npm test && npm run build
 cd ..
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
