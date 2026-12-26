@@ -96,8 +96,8 @@ export function BloatView({
           <span class="panel-title-wrap">
             <h2 class="panel-title">Context cost</h2>
             <RichTooltip
-              title="Context cost breakdown"
-              body="Separates output token generation from baseline prompt context and tool output resent on later turns."
+              title="Context cost"
+              body="What goes into the cost of your conversations."
             />
           </span>
           <div class="panel-head-actions">
@@ -249,7 +249,7 @@ export function BloatView({
                     align="num"
                     tooltip={{
                       title: "Tool output cost",
-                      body: "Spend incurred by resending this tool category's output in subsequent turns until compaction.",
+                      body: "What it costs to keep sending this output back to the model.",
                     }}
                     onSort={handleSort}
                   />
