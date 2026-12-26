@@ -18,13 +18,15 @@ export interface ScatterRow {
   active_hours: number;
   commits: number;
   merged_prs: number;
+  deliverables?: number;
   cost_per_commit: number | null;
   cost_per_merged_pr: number | null;
   cost_per_hour: number | null;
+  cost_per_deliverable?: number | null;
   net_loc: number;
 }
 
-export type RoiMetric = "commits" | "prs" | "hours";
+export type RoiMetric = "commits" | "prs" | "hours" | "outcomes";
 
 const ISO_RATE_CANDIDATES = [0.05, 0.2, 1, 5, 20, 100, 500, 2000];
 
@@ -76,6 +78,16 @@ function roiMetricConfig(metric: RoiMetric) {
       isoSuffix: "/h",
       xVal: (r: ScatterRow) => r.active_hours,
       rateVal: (r: ScatterRow) => r.cost_per_hour,
+    };
+  }
+  if (metric === "outcomes") {
+    return {
+      title: "Spend vs. deliverables",
+      xLabel: "Deliverables",
+      unit: "deliverable",
+      isoSuffix: "/d",
+      xVal: (r: ScatterRow) => r.deliverables ?? 0,
+      rateVal: (r: ScatterRow) => r.cost_per_deliverable ?? null,
     };
   }
   return {
