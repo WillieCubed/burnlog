@@ -13,7 +13,7 @@ use crate::cache::{CacheAccumulator, CacheEfficiency};
 use crate::distribution::{CostDistribution, compute_distribution};
 use crate::filter::QueryFilter;
 use crate::models::{ModelAccumulator, ModelBreakdown};
-use crate::rollups::SqlTurnFilter;
+use crate::rollups::{SqlTurnFilter, TOOL_CALL_JOIN};
 use crate::shared::filtered_deduped_sessions;
 use crate::workmode::{WorkModeRow, canonical_work_mode, classify_work_mode};
 
@@ -313,9 +313,7 @@ pub fn query_insights(
     let c_sql = format!(
         "SELECT c.session_key, c.turn_id, c.tool_name, c.category,
                 c.is_error, c.is_ci_poll, c.is_ci_log, c.is_sleep_wait
-         FROM tool_calls c
-         JOIN turns t ON t.session_key = c.session_key AND t.turn_id = c.turn_id
-         JOIN sessions s ON s.session_key = t.session_key
+         {TOOL_CALL_JOIN}
          {}
          ORDER BY c.session_key ASC, c.timestamp_ms ASC, c.call_id ASC",
         tf.where_clause(false)

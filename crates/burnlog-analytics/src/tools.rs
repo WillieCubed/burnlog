@@ -6,7 +6,7 @@ use anyhow::Result;
 use burnlog_core::IndexStore;
 use serde::Serialize;
 
-use crate::rollups::{QueryFilter, SqlTurnFilter};
+use crate::rollups::{QueryFilter, SqlTurnFilter, TOOL_CALL_JOIN};
 use crate::shared::filtered_deduped_sessions;
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,9 +121,7 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
     let c_sql = format!(
         "SELECT c.session_key, c.turn_id, c.tool_name, c.category, c.duration_ms,
                 c.output_bytes, c.image_bytes, c.is_error, c.is_ci_poll, c.is_ci_log, c.is_sleep_wait
-         FROM tool_calls c
-         JOIN turns t ON t.session_key = c.session_key AND t.turn_id = c.turn_id
-         JOIN sessions s ON s.session_key = t.session_key
+         {TOOL_CALL_JOIN}
          {}",
         tf.where_clause(false)
     );

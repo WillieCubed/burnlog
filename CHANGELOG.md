@@ -19,6 +19,7 @@
 - Tables show spend right after the name, so it is visible on a phone without scrolling.
 - Renamed Bloat & Tools to Context & Tools, and "Tool bloat" to "Tool output". The amounts are the cost of resending tool output on later turns, which includes output the agent needed.
 - `burnlog ui` stops working on a page as soon as you leave it, and two tabs that ask for the same data share the work. Before, abandoned pages kept running and could use many gigabytes of memory.
+- Fixed Outcomes & Devices and Bloat & Tools taking minutes to load when sessions are long. `burnlog tools` and `burnlog bloat` are faster for the same reason.
 
 ## 1.1.1 - 2026-12-26
 
