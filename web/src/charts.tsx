@@ -1438,10 +1438,69 @@ export function ContextSawtoothChart({
 
 export interface ScatterRow {
   repo_label: string;
+  is_git_repo: boolean;
   spend_usd: number;
+  active_hours: number;
   commits: number;
+  merged_prs: number;
   cost_per_commit: number | null;
+  cost_per_merged_pr: number | null;
+  cost_per_hour: number | null;
   net_loc: number;
+}
+
+export type RoiMetric = "commits" | "prs" | "hours";
+
+const ISO_RATE_CANDIDATES = [0.05, 0.2, 1, 5, 20, 100, 500, 2000];
+
+function chooseIsoRates(rates: number[]): number[] {
+  const valid = rates.filter((r) => Number.isFinite(r) && r > 0).sort((a, b) => a - b);
+  if (valid.length === 0) return [1, 5, 20];
+  const minR = valid[0];
+  const maxR = valid[valid.length - 1];
+  const inRange = ISO_RATE_CANDIDATES.filter((c) => c >= minR * 0.4 && c <= maxR * 2.5);
+  if (inRange.length === 0) {
+    const mid = valid[Math.floor(valid.length / 2)];
+    const closest = ISO_RATE_CANDIDATES.reduce((best, c) =>
+      Math.abs(Math.log10(c) - Math.log10(mid)) < Math.abs(Math.log10(best) - Math.log10(mid))
+        ? c
+        : best,
+    );
+    return [closest];
+  }
+  if (inRange.length <= 3) return inRange;
+  return [inRange[0], inRange[Math.floor((inRange.length - 1) / 2)], inRange[inRange.length - 1]];
+}
+
+function roiMetricConfig(metric: RoiMetric) {
+  if (metric === "prs") {
+    return {
+      title: "Spend vs. merged PRs",
+      xLabel: "Merged PRs",
+      unit: "PR",
+      isoSuffix: "/PR",
+      xVal: (r: ScatterRow) => r.merged_prs,
+      rateVal: (r: ScatterRow) => r.cost_per_merged_pr,
+    };
+  }
+  if (metric === "hours") {
+    return {
+      title: "Spend vs. active hours",
+      xLabel: "Active hours",
+      unit: "hr",
+      isoSuffix: "/h",
+      xVal: (r: ScatterRow) => r.active_hours,
+      rateVal: (r: ScatterRow) => r.cost_per_hour,
+    };
+  }
+  return {
+    title: "Spend vs. commits",
+    xLabel: "Commits",
+    unit: "commit",
+    isoSuffix: "/c",
+    xVal: (r: ScatterRow) => r.commits,
+    rateVal: (r: ScatterRow) => r.cost_per_commit,
+  };
 }
 
 function logTicks(minVal: number, maxVal: number): { minPow: number; maxPow: number; ticks: number[] } {
@@ -1495,6 +1554,7 @@ function chooseLabelPlacement(
   bounds: { left: number; right: number; top: number; bottom: number },
   placed: LabelBox[],
   dots: LabelBox[],
+  strictDots = true,
 ): LabelPlacement | null {
   const w = text.length * 6.8 + 8;
   const h = 14;
@@ -1520,10 +1580,12 @@ function chooseLabelPlacement(
       return { x: c.x, y: c.y, anchor: c.anchor, box };
     }
   }
-  for (const c of candidates) {
-    const box = { x: c.bx, y: c.by, w, h };
-    if (inBounds(box) && !placed.some((b) => boxesOverlap(box, b))) {
-      return { x: c.x, y: c.y, anchor: c.anchor, box };
+  if (!strictDots) {
+    for (const c of candidates) {
+      const box = { x: c.bx, y: c.by, w, h };
+      if (inBounds(box) && !placed.some((b) => boxesOverlap(box, b))) {
+        return { x: c.x, y: c.y, anchor: c.anchor, box };
+      }
     }
   }
   return null;
@@ -1531,43 +1593,50 @@ function chooseLabelPlacement(
 
 export function RoiScatterChart({
   rows,
+  metric,
+  medianRate,
+  note,
   hoveredRepo,
   onHover,
   onSelect,
 }: {
   rows: ScatterRow[];
+  metric: RoiMetric;
+  medianRate: number | null;
+  note: string;
   hoveredRepo: string | null;
   onHover: (repo: string | null) => void;
   onSelect: (repo: string) => void;
 }) {
+  const cfg = roiMetricConfig(metric);
   const { pts, omittedCount } = useMemo(() => {
-    const positive = rows.filter((r) => r.spend_usd > 0 && r.commits > 0);
+    const positive = rows.filter((r) => r.spend_usd > 0 && cfg.xVal(r) > 0);
     const mapped = positive.filter((r) => r.repo_label !== "unmapped" && r.spend_usd >= 1);
     if (mapped.length > 0) {
       return { pts: mapped, omittedCount: positive.length - mapped.length };
     }
     return { pts: positive, omittedCount: 0 };
-  }, [rows]);
+  }, [rows, metric]);
   if (pts.length === 0) return null;
 
-  const minC = Math.min(...pts.map((p) => p.commits));
-  const maxC = Math.max(...pts.map((p) => p.commits));
+  const minX = Math.min(...pts.map((p) => cfg.xVal(p)));
+  const maxX = Math.max(...pts.map((p) => cfg.xVal(p)));
   const minS = Math.min(...pts.map((p) => p.spend_usd));
   const maxS = Math.max(...pts.map((p) => p.spend_usd));
-  const xAxis = logTicks(minC, maxC);
+  const xAxis = logTicks(minX, maxX);
   const yAxis = logTicks(minS, maxS);
 
   const W = 1000;
   const H = 268;
   const padL = 56;
-  const padR = 46;
+  const padR = 54;
   const padT = 26;
   const padB = 34;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const xOf = (c: number) =>
-    padL + ((Math.log10(c) - xAxis.minPow) / (xAxis.maxPow - xAxis.minPow)) * plotW;
+  const xOf = (v: number) =>
+    padL + ((Math.log10(v) - xAxis.minPow) / (xAxis.maxPow - xAxis.minPow)) * plotW;
   const yOf = (s: number) =>
     padT + plotH - ((Math.log10(s) - yAxis.minPow) / (yAxis.maxPow - yAxis.minPow)) * plotH;
 
@@ -1575,19 +1644,19 @@ export function RoiScatterChart({
   const placements = useMemo(() => {
     const bounds = { left: padL + 4, right: W - padR - 4, top: padT + 4, bottom: padT + plotH - 4 };
     const dotBoxes: LabelBox[] = pts.map((p) => ({
-      x: xOf(p.commits) - 8,
+      x: xOf(cfg.xVal(p)) - 8,
       y: yOf(p.spend_usd) - 8,
       w: 16,
       h: 16,
     }));
     const bySpend = [...pts].sort((a, b) => b.spend_usd - a.spend_usd);
-    const byCpc = [...pts]
-      .filter((p) => p.cost_per_commit !== null)
-      .sort((a, b) => (b.cost_per_commit ?? 0) - (a.cost_per_commit ?? 0));
+    const byRate = [...pts]
+      .filter((p) => cfg.rateVal(p) !== null)
+      .sort((a, b) => (cfg.rateVal(b) ?? 0) - (cfg.rateVal(a) ?? 0));
     const candidates = [
       ...bySpend.slice(0, 2),
-      ...byCpc.slice(0, 2),
-      ...(byCpc.length > 0 ? [byCpc[byCpc.length - 1]] : []),
+      ...byRate.slice(0, 2),
+      ...(byRate.length > 0 ? [byRate[byRate.length - 1]] : []),
     ];
     const placed: LabelBox[] = [];
     const out = new Map<string, LabelPlacement>();
@@ -1595,41 +1664,54 @@ export function RoiScatterChart({
       if (out.has(c.repo_label) || out.size >= 5) continue;
       const short = c.repo_label.split("/").pop() ?? c.repo_label;
       const ownDots = dotBoxes.filter((_, i) => pts[i].repo_label !== c.repo_label);
-      const choice = chooseLabelPlacement(xOf(c.commits), yOf(c.spend_usd), short, bounds, placed, ownDots);
+      const choice = chooseLabelPlacement(xOf(cfg.xVal(c)), yOf(c.spend_usd), short, bounds, placed, ownDots);
       if (choice) {
         placed.push(choice.box);
         out.set(c.repo_label, choice);
       }
     }
     return out;
-  }, [pts, xAxis.minPow, xAxis.maxPow, yAxis.minPow, yAxis.maxPow]);
+  }, [pts, metric, xAxis.minPow, xAxis.maxPow, yAxis.minPow, yAxis.maxPow]);
 
   const activeRow = hoveredRepo ? pts.find((p) => p.repo_label === hoveredRepo) ?? null : null;
-  const isoRates = [1, 5, 20];
+  const isoRates = useMemo(
+    () => chooseIsoRates(pts.map((p) => cfg.rateVal(p) ?? 0)),
+    [pts, metric],
+  );
   const labelBounds = { left: padL + 4, right: W - padR - 4, top: padT + 4, bottom: padT + plotH - 4 };
 
   const activeScoped = activeRow ? splitScopedLabel(activeRow.repo_label) : null;
-  const scatterTipBody = `Compares attributed token spend against git commits on a logarithmic scale. Dashed lines mark $1, $5, and $20 per commit; lower-right points are more efficient, and clay marks $10 or more per commit. Click a dot to filter sessions.${omittedCount > 0 ? ` Excludes ${omittedCount} unmapped or sub-dollar row${omittedCount === 1 ? "" : "s"}.` : ""}`;
+  const activeRate = activeRow ? cfg.rateVal(activeRow) : null;
+  const activeX = activeRow ? cfg.xVal(activeRow) : 0;
+  const isoSummary = isoRates.map((r) => fmtCompactUsd(r)).join(", ");
+  const scatterTipBody = `Compares attributed token spend against ${cfg.xLabel.toLowerCase()} on a logarithmic scale. Dashed lines mark ${isoSummary} per ${cfg.unit}; lower-right points are more efficient relative to the median${medianRate !== null ? ` (${fmtUsd(medianRate)}/${cfg.unit})` : ""}, and clay marks 2× median or higher.${omittedCount > 0 ? ` Excludes ${omittedCount} unmapped or sub-dollar row${omittedCount === 1 ? "" : "s"}.` : ""}`;
 
   return (
     <div class="card scatter-wrap" onMouseLeave={() => onHover(null)}>
       <div class="panel-head">
         <span class="panel-title-wrap">
-          <h2 class="panel-title">Spend vs. commits</h2>
-          <RichTooltip title="Spend vs. commits" body={scatterTipBody} />
+          <h2 class="panel-title">{cfg.title}</h2>
+          <RichTooltip title={cfg.title} body={scatterTipBody} />
         </span>
-        {activeRow && activeScoped && (
-          <span class="chart-readout">
-            <strong>{activeScoped.primary}</strong>
-            {activeScoped.secondary ? ` (${activeScoped.secondary})` : ""} ·{" "}
-            <strong>{fmtUsd(activeRow.spend_usd)}</strong> · {fmtNum(activeRow.commits)} commits ·{" "}
-            <strong>
-              {activeRow.cost_per_commit !== null ? `${fmtUsd(activeRow.cost_per_commit)}/commit` : "—"}
-            </strong>
-          </span>
-        )}
+        <span class="chart-readout">
+          {activeRow && activeScoped ? (
+            <>
+              <strong>{activeScoped.primary}</strong>
+              {activeScoped.secondary ? ` (${activeScoped.secondary})` : ""} ·{" "}
+              <strong>{fmtUsd(activeRow.spend_usd)}</strong> ·{" "}
+              {metric === "hours" ? fmtNum(activeX, 1) : fmtNum(activeX)}{" "}
+              {metric === "hours" ? "hrs" : cfg.xLabel.toLowerCase()} ·{" "}
+              <strong>
+                {activeRate !== null ? `${fmtUsd(activeRate)}/${cfg.unit}` : "—"}
+              </strong>
+            </>
+          ) : (
+            "Hover a dot to inspect · Click to filter sessions"
+          )}
+        </span>
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} class="scatter-svg" role="img" aria-label="Spend versus commits scatter plot">
+      <p class="card-note">{note}</p>
+      <svg viewBox={`0 0 ${W} ${H}`} class="scatter-svg" role="img" aria-label={`${cfg.title} scatter plot`}>
         <defs>
           <clipPath id="roi-plot-clip">
             <rect x={padL} y={padT} width={plotW} height={plotH} />
@@ -1666,7 +1748,7 @@ export function RoiScatterChart({
                 class="svg-grid"
               />
               <text x={x} y={padT + plotH + 16} text-anchor="middle" class="svg-axis">
-                {fmtCompactCount(t)}
+                {metric === "hours" && t < 1 ? t.toString() : fmtCompactCount(t)}
               </text>
             </g>
           );
@@ -1707,15 +1789,18 @@ export function RoiScatterChart({
               text-anchor={hitTop ? "middle" : "start"}
               class="scatter-iso-label"
             >
-              ${rate}/c
+              {fmtCompactUsd(rate)}
+              {cfg.isoSuffix}
             </text>
           );
         })}
 
         {pts.map((p) => {
-          const cx = xOf(p.commits);
+          const xv = cfg.xVal(p);
+          const rate = cfg.rateVal(p);
+          const cx = xOf(xv);
           const cy = yOf(p.spend_usd);
-          const outlier = (p.cost_per_commit ?? 0) >= 10;
+          const outlier = rate !== null && medianRate !== null && medianRate > 0 && rate >= medianRate * 2;
           const isActive = hoveredRepo === p.repo_label;
           const isDim = hoveredRepo !== null && !isActive;
           const r = isActive ? 8.5 : 6.2;
@@ -1723,7 +1808,7 @@ export function RoiScatterChart({
           const placement =
             placements.get(p.repo_label) ??
             (isActive
-              ? chooseLabelPlacement(cx, cy, short, labelBounds, [], [])
+              ? chooseLabelPlacement(cx, cy, short, labelBounds, [], [], false)
               : null);
           return (
             <g
@@ -1731,7 +1816,7 @@ export function RoiScatterChart({
               class={isDim ? "scatter-pt dim" : "scatter-pt"}
               tabIndex={0}
               role="button"
-              aria-label={`${p.repo_label}: ${fmtUsd(p.spend_usd)}, ${fmtNum(p.commits)} commits`}
+              aria-label={`${p.repo_label}: ${fmtUsd(p.spend_usd)}, ${metric === "hours" ? fmtNum(xv, 1) : fmtNum(xv)} ${cfg.xLabel.toLowerCase()}`}
               onMouseEnter={() => onHover(p.repo_label)}
               onFocus={() => onHover(p.repo_label)}
               onClick={() => onSelect(p.repo_label)}
@@ -1765,7 +1850,7 @@ export function RoiScatterChart({
         })}
 
         <text x={padL + plotW / 2} y={H - 4} text-anchor="middle" class="svg-axis-title">
-          Commits
+          {cfg.xLabel}
         </text>
       </svg>
     </div>
