@@ -1,0 +1,98 @@
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  src: url("/fonts/AtkinsonHyperlegibleNext-Latin-Variable.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible Mono";
+  src: url("/fonts/AtkinsonHyperlegibleMono-Latin-Variable.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces (tonal stepping — lifted in both light and dark schemes, never pure white or black) */
+  --wc-surface: light-dark(#f4f5ef, #111413);
+  --wc-card: light-dark(#fbfcf9, #191c1b);
+  --wc-panel: light-dark(#eef0e9, #222624);
+  --wc-tray: light-dark(#e7eae2, #2b302d);
+
+  /* Ink & outlines */
+  --wc-on-surface: light-dark(#1c231e, #e1e3e0);
+  --wc-on-surface-variant: light-dark(#5c665e, #bfc9c4);
+  --wc-outline: light-dark(#7f8981, #89938e);
+  --wc-outline-variant: light-dark(#dfe3da, #3f4945);
+
+  /* Accents */
+  --wc-primary: light-dark(#2f6f5e, #93d3bf);
+  --wc-on-primary: light-dark(#fbfcf9, #00382c);
+  --wc-primary-container: light-dark(#c9e8db, #2f6f5e);
+  --wc-on-primary-container: light-dark(#0f2b23, #aeefda);
+  --wc-secondary-container: light-dark(#d5e7df, #374e46);
+  --wc-on-secondary-container: light-dark(#263d35, #d0e8de);
+  --wc-tertiary: light-dark(#a05a3c, #ffb4a8);
+
+  /* Status badges */
+  --wc-success-container: light-dark(#aff4a3, #125214);
+  --wc-on-success-container: light-dark(#0e3d10, #c8f7c0);
+  --wc-warning-container: light-dark(#ffdeac, #604100);
+  --wc-on-warning-container: light-dark(#442c00, #ffdfa8);
+  --wc-info-container: light-dark(#d5e3ff, #104783);
+  --wc-on-info-container: light-dark(#0a2e59, #d5e3ff);
+  --wc-error-container: light-dark(#f9dedc, #93000a);
+  --wc-on-error-container: light-dark(#410e0b, #ffdad6);
+
+  /* Chart series (Green, Clay, Blue, Ochre, Plum, Slate) */
+  --wc-chart-1: light-dark(#226453, #98d9c4);
+  --wc-chart-2: light-dark(#b96e4e, #dd8c6b);
+  --wc-chart-3: light-dark(#2b5a97, #b0cdff);
+  --wc-chart-4: light-dark(#a97814, #cd9734);
+  --wc-chart-5: light-dark(#754981, #efbafa);
+  --wc-chart-6: light-dark(#76838b, #95a3aa);
+
+  /* Typography */
+  --wc-font-display: "Atkinson Hyperlegible Next", system-ui, sans-serif;
+  --wc-font-mono: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
+
+  /* Material 3 type scale */
+  --wc-text-headline-medium: 28px;
+  --wc-text-headline-small: 24px;
+  --wc-text-title-large: 22px;
+  --wc-text-title-medium: 16px;
+  --wc-text-title-small: 14px;
+  --wc-text-body-medium: 16px;
+  --wc-text-body-small: 14px;
+  --wc-text-label-large: 14px;
+  --wc-text-label-medium: 12px;
+  --wc-text-label-small: 11px;
+
+  /* Spacing roles (4px grid) */
+  --wc-space-related: 4px;
+  --wc-space-inline: 8px;
+  --wc-space-stack: 16px;
+  --wc-space-group: 24px;
+  --wc-space-section: 32px;
+  --wc-space-control-block: 8px;
+  --wc-space-control-inline: 16px;
+  --wc-space-panel: 24px;
+
+  /* Shape scale */
+  --wc-radius-sm: 4px;
+  --wc-radius-lg: 8px;
+  --wc-radius-xl: 12px;
+  --wc-radius-2xl: 16px;
+  --wc-radius-full: 9999px;
+
+  /* Motion */
+  --wc-duration-effects: 160ms;
+  --wc-duration-shape: 350ms;
+  --wc-duration-transition: 420ms;
+  --wc-ease-effects: cubic-bezier(0.2, 0, 0, 1);
+  --wc-ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
