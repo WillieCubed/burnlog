@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `burnlog ui` keeps computed responses in memory, so returning to a tab or filter shows its data at once until the index, `projects.toml`, or a refresh changes it.
+
 ## 1.0.0 - 2026-12-25
 
 Rebuilt `burnlog` from a Python wrapper into a single-binary Rust profiler and embedded local web UI.

@@ -145,9 +145,12 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL)
         .context("failed to initialize burnlog SQLite schema")?;
     migrate_v2(conn).context("failed to apply burnlog SQLite v2 migration")?;
+    // Opening a current index must not write to it, because the UI server treats any change to
+    // the index file as new data and drops its cached responses.
     conn.execute(
         "INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?1)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value
+         WHERE schema_meta.value IS NOT excluded.value",
         params![SCHEMA_VERSION.to_string()],
     )?;
     Ok(())

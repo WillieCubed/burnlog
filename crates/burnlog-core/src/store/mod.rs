@@ -112,7 +112,7 @@ impl IndexStore {
 mod tests {
     use super::*;
     use crate::model::{
-        FileCursor, OutcomeRecord, ParseBatch, SessionRecord, TokenCounts, TurnRecord,
+        FileCursor, GitOutcome, OutcomeRecord, ParseBatch, SessionRecord, TokenCounts, TurnRecord,
     };
 
     #[test]
@@ -368,6 +368,59 @@ mod tests {
         let val2: i64 = ro.query_row("SELECT x FROM t", [], |r| r.get(0)).unwrap();
         assert_eq!(val2, 7);
         drop(ro);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn reopening_and_rescanning_unchanged_git_history_does_not_write_the_index() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "burnlog-noop-write-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let db_path = tmp_dir.join("index.db");
+        let mut outcome = GitOutcome {
+            repo_root: "/workspace/org-a/repo-a".into(),
+            commit_sha: "abc123".into(),
+            author_time_ms: 1_000,
+            insertions: 5,
+            deletions: 2,
+            files_changed: 1,
+            pr_number: Some(7),
+            pr_merged_at_ms: None,
+            ci_passed: None,
+        };
+        let mut first = IndexStore::open(&db_path).unwrap();
+        first
+            .upsert_git_outcomes(std::slice::from_ref(&outcome))
+            .unwrap();
+        // SQLite changes this value for one connection only when another connection commits.
+        let version = |store: &IndexStore| -> i64 {
+            store
+                .conn()
+                .query_row("PRAGMA data_version", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = version(&first);
+
+        let mut second = IndexStore::open(&db_path).unwrap();
+        // A plain rescan does not know the PR number, and the stored one must survive it.
+        outcome.pr_number = None;
+        second
+            .upsert_git_outcomes(std::slice::from_ref(&outcome))
+            .unwrap();
+        assert_eq!(version(&first), before);
+
+        outcome.insertions = 6;
+        second.upsert_git_outcomes(&[outcome]).unwrap();
+        assert_ne!(version(&first), before);
+        assert_eq!(
+            first.load_cached_pr_numbers().unwrap().get("abc123"),
+            Some(&7)
+        );
+
+        drop(first);
+        drop(second);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
