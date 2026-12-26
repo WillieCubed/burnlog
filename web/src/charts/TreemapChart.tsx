@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
+import { useId, useMemo, useState } from "preact/hooks";
 import { fmtNum, fmtUsd } from "../api";
 import {
   CHART_COLORS,
@@ -11,6 +11,7 @@ import {
   layoutLabeled,
   MeasureLabel,
 } from "./math";
+import { useElementSize } from "../hooks/useElementSize";
 import { IconArrowLeft } from "../icons";
 
 // Each level is one group padding tighter than its parent, so nested corners stay parallel.
@@ -164,37 +165,15 @@ export function TreemapChart({
   onHover: (node: TreemapNode | null) => void;
   onSelect: (node: SelectableNode) => void;
 }) {
-  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [wrapRef, { w: W, h: H }] = useElementSize<HTMLDivElement>(
+    { w: 1000, h: 560 },
+    { w: 240, h: 240 },
+  );
   const clipPrefix = `tm-${sanitizeSvgId(useId())}`;
-  const [size, setSize] = useState<{ w: number; h: number }>({ w: 1000, h: 560 });
 
   const [openedStack, setOpenedStack] = useState<OpenedBoxes[]>([]);
   const openedBoxes = openedStack.filter((o) => o.source === nodes);
   const opened = openedBoxes[openedBoxes.length - 1] ?? null;
-
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const update = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setSize({
-          w: Math.max(240, Math.round(rect.width)),
-          h: Math.max(240, Math.round(rect.height)),
-        });
-      }
-    };
-    update();
-    if (typeof ResizeObserver !== "undefined") {
-      const ro = new ResizeObserver(update);
-      ro.observe(el);
-      return () => ro.disconnect();
-    }
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
-  }, []);
-
-  const { w: W, h: H } = size;
 
   // Layout is decoupled from hoveredKey so hover transitions never recompute squarified geometry.
   const { items, clips } = useMemo(() => {

@@ -1,0 +1,45 @@
+import { RefObject } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+
+export interface ElementSize {
+  w: number;
+  h: number;
+}
+
+/**
+ * Tracks an element's rendered size, so a chart can draw at the size of its container.
+ *
+ * @param initial Size to use before the element has been measured.
+ * @param min Smallest size to report, which keeps a collapsed container from breaking the layout.
+ * @returns The ref to attach to the container, and its current size in whole pixels.
+ */
+export function useElementSize<T extends HTMLElement>(
+  initial: ElementSize,
+  min: ElementSize,
+): [RefObject<T>, ElementSize] {
+  const ref = useRef<T>(null);
+  const [size, setSize] = useState<ElementSize>(initial);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const w = Math.max(min.w, Math.round(rect.width));
+        const h = Math.max(min.h, Math.round(rect.height));
+        setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      }
+    };
+    update();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [min.w, min.h]);
+
+  return [ref, size];
+}
