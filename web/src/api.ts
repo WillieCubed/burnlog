@@ -188,12 +188,19 @@ export interface DevicesResp {
   }[];
 }
 
-export async function getJson<T>(path: string): Promise<T> {
-  const res = await fetch(path);
+export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(path, signal ? { signal } : undefined);
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}: ${await res.text()}`);
   }
   return res.json() as Promise<T>;
+}
+
+export function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (typeof err === "object" && err !== null && "name" in err && err.name === "AbortError")
+  );
 }
 
 export const fmtUsd = (n: number) =>

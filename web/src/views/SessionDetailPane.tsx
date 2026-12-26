@@ -1,0 +1,355 @@
+import { Fragment } from "preact";
+import { useEffect, useMemo, useState } from "preact/hooks";
+import { SessionDetailResp, SessionRow, fmtBytes, fmtMs, fmtNum, fmtTok, fmtUsd } from "../api";
+import { ContextSawtoothChart, SawtoothEntry } from "../charts";
+import { IconChevronRight, IconMaximize, IconX } from "../icons";
+import { RichTooltip, formatAgent, formatCategory, formatSlugName, shortSessionId } from "../ui";
+
+type DrawerMode = "timeline" | "peak" | "first";
+
+interface TurnEntry {
+  idx: number;
+  turn: SessionDetailResp["turns"][number];
+  ctx: number;
+  compacted: boolean;
+}
+
+export function SessionDetailPane({
+  detail,
+  sessionRow,
+  orgLabels,
+  loading,
+  expanded,
+  onExpand,
+  onClose,
+}: {
+  detail: SessionDetailResp;
+  sessionRow: SessionRow | null;
+  orgLabels: Map<string, string>;
+  loading: boolean;
+  expanded: boolean;
+  onExpand: () => void;
+  onClose: () => void;
+}) {
+  const [mode, setMode] = useState<DrawerMode>("timeline");
+  const [expandedTurnId, setExpandedTurnId] = useState<string | null>(null);
+  const [selectedTurnIdx, setSelectedTurnIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    setExpandedTurnId(null);
+    setSelectedTurnIdx(null);
+  }, [detail.session_key]);
+
+  const toolsByTurn = useMemo(() => {
+    const map = new Map<string, SessionDetailResp["tool_calls"]>();
+    for (const tc of detail.tool_calls) {
+      const list = map.get(tc.turn_id);
+      if (list) list.push(tc);
+      else map.set(tc.turn_id, [tc]);
+    }
+    return map;
+  }, [detail.tool_calls]);
+
+  const analysis = useMemo(() => {
+    const entries: TurnEntry[] = [];
+    let prevCtx = 0;
+    let peakCtx = 0;
+    let peakIdx = 0;
+    let compactions = 0;
+    for (let i = 0; i < detail.turns.length; i++) {
+      const turn = detail.turns[i];
+      const ctx =
+        turn.tokens.input +
+        turn.tokens.cache_read +
+        turn.tokens.cache_write_5m +
+        turn.tokens.cache_write_1h;
+      const compacted = prevCtx > 0 && ctx < prevCtx * 0.6;
+      if (compacted) compactions++;
+      if (ctx > peakCtx) {
+        peakCtx = ctx;
+        peakIdx = i;
+      }
+      entries.push({ idx: i, turn, ctx, compacted });
+      prevCtx = ctx;
+    }
+    return { entries, peakCtx, peakIdx, compactions };
+  }, [detail.turns]);
+
+  const sawtoothEntries = useMemo<SawtoothEntry[]>(
+    () =>
+      analysis.entries.map((e) => ({
+        idx: e.idx,
+        turnId: e.turn.turn_id,
+        model: e.turn.model,
+        ctx: e.ctx,
+        costUsd: e.turn.cost_usd,
+        compacted: e.compacted,
+      })),
+    [analysis.entries],
+  );
+
+  const displayed = useMemo(() => {
+    const { entries, peakIdx } = analysis;
+    if (mode === "first") {
+      return entries.slice(0, 100);
+    }
+    if (mode === "peak") {
+      return [...entries].sort((a, b) => b.ctx - a.ctx).slice(0, 100);
+    }
+    if (entries.length <= 120) {
+      return entries;
+    }
+    const chosen = new Set<number>();
+    const samples = 100;
+    for (let i = 0; i < samples; i++) {
+      chosen.add(Math.round((i * (entries.length - 1)) / (samples - 1)));
+    }
+    chosen.add(peakIdx);
+    const compactionIndices = entries.filter((e) => e.compacted).map((e) => e.idx);
+    const maxExtra = 120 - chosen.size;
+    if (compactionIndices.length <= maxExtra) {
+      for (const idx of compactionIndices) chosen.add(idx);
+    } else if (maxExtra > 0) {
+      for (let i = 0; i < maxExtra; i++) {
+        const pick = Math.round((i * (compactionIndices.length - 1)) / Math.max(maxExtra - 1, 1));
+        chosen.add(compactionIndices[pick]);
+      }
+    }
+    if (selectedTurnIdx !== null && !chosen.has(selectedTurnIdx) && selectedTurnIdx < entries.length) {
+      chosen.add(selectedTurnIdx);
+    }
+    return Array.from(chosen)
+      .sort((a, b) => a - b)
+      .slice(0, 121)
+      .map((idx) => entries[idx]);
+  }, [analysis, mode, selectedTurnIdx]);
+
+  const visibleMaxCtx = useMemo(() => Math.max(...displayed.map((d) => d.ctx), 1), [displayed]);
+
+  return (
+    <div
+      class="detail-stack"
+      style={loading ? "opacity:0.65; transition:opacity 160ms;" : undefined}
+    >
+      <div class="card">
+        <div class="detail-header">
+          <div class="detail-header-main">
+            <h2 class="panel-title">
+              {sessionRow ? formatSlugName(sessionRow.product) : "Session"}
+            </h2>
+            <div class="session-meta-row">
+              {sessionRow && (
+                <span>{orgLabels.get(sessionRow.org) ?? formatSlugName(sessionRow.org)}</span>
+              )}
+              {sessionRow && <span class="badge">{formatAgent(sessionRow.source)}</span>}
+              {sessionRow && <span>{sessionRow.device_id}</span>}
+              <span class="badge mono" title={detail.session_key}>
+                {shortSessionId(detail.session_key)}
+              </span>
+            </div>
+          </div>
+          {!expanded && (
+            <div class="detail-header-actions">
+              <button
+                class="icon-btn"
+                type="button"
+                aria-label="Expand session"
+                title="Expand to full view"
+                onClick={onExpand}
+              >
+                <IconMaximize size={16} />
+              </button>
+              <button
+                class="icon-btn"
+                type="button"
+                aria-label="Close panel"
+                title="Hide detail panel"
+                onClick={onClose}
+              >
+                <IconX size={16} />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div class="detail-metrics-row">
+          <div>
+            <div class="detail-stat-label">Turns</div>
+            <div class="detail-stat-value">{fmtNum(detail.turns.length)}</div>
+          </div>
+          <div>
+            <div class="detail-stat-label">Peak context</div>
+            <div class="detail-stat-value">{fmtTok(analysis.peakCtx)}</div>
+          </div>
+          <div>
+            <div class="detail-stat-label">Compactions</div>
+            <div class="detail-stat-value">{fmtNum(analysis.compactions)}</div>
+          </div>
+          <div>
+            <div class="detail-stat-label">Tool calls</div>
+            <div class="detail-stat-value">{fmtNum(detail.tool_calls.length)}</div>
+          </div>
+        </div>
+      </div>
+
+      <ContextSawtoothChart
+        entries={sawtoothEntries}
+        height={expanded ? 185 : 150}
+        onSelectTurn={(idx) => {
+          setMode("timeline");
+          setSelectedTurnIdx(idx);
+          const turn = analysis.entries[idx]?.turn;
+          if (turn && (toolsByTurn.get(turn.turn_id)?.length ?? 0) > 0) {
+            setExpandedTurnId(turn.turn_id);
+          }
+        }}
+      />
+
+      <div class="card">
+        <div class="panel-head">
+          <div class="panel-head-actions">
+            <h2 class="panel-title">Turns</h2>
+            <div class="segmented" role="tablist" aria-label="Turn display mode">
+              {(
+                [
+                  ["timeline", "Timeline"],
+                  ["peak", "Peak turns"],
+                  ["first", "First 100"],
+                ] as [DrawerMode, string][]
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === id}
+                  class={mode === id ? "active" : ""}
+                  onClick={() => setMode(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <span class="panel-meta">
+            {fmtNum(displayed.length)} of {fmtNum(detail.turns.length)}
+          </span>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="num">#</th>
+                <th>Model</th>
+                <th>
+                  <span class="th-inner">
+                    <span>Context</span>
+                    <RichTooltip
+                      title="Context window"
+                      body={`Prompt tokens sent per turn, scaled up to ${fmtTok(visibleMaxCtx)} across the visible turns.`}
+                    />
+                  </span>
+                </th>
+                <th class="num">Spend</th>
+              </tr>
+            </thead>
+            <tbody>
+              {displayed.map(({ idx, turn, ctx, compacted }) => {
+                const calls = toolsByTurn.get(turn.turn_id) ?? [];
+                const expandable = calls.length > 0;
+                const open = expandable && expandedTurnId === turn.turn_id;
+                const rowClass = `${compacted ? "row-compact" : ""}${expandable ? " clickable" : ""}${open ? " row-expanded" : ""}${selectedTurnIdx === idx ? " row-selected-turn" : ""}`.trim();
+                const rowKey = `${turn.turn_id}-${idx}`;
+                return (
+                  <Fragment key={rowKey}>
+                    <tr
+                      class={rowClass || undefined}
+                      tabIndex={expandable ? 0 : undefined}
+                      aria-expanded={expandable ? open : undefined}
+                      onClick={
+                        expandable
+                          ? () =>
+                              setExpandedTurnId((prev) =>
+                                prev === turn.turn_id ? null : turn.turn_id,
+                              )
+                          : undefined
+                      }
+                      onKeyDown={
+                        expandable
+                          ? (e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setExpandedTurnId((prev) =>
+                                  prev === turn.turn_id ? null : turn.turn_id,
+                                );
+                              }
+                            }
+                          : undefined
+                      }
+                    >
+                      <td class="num muted">{fmtNum(idx + 1)}</td>
+                      <td class="mono">
+                        <span class="cell-with-icon">
+                          <span class="chev-slot" aria-hidden="true">
+                            {expandable ? (
+                              <IconChevronRight size={14} class={open ? "chev open" : "chev"} />
+                            ) : null}
+                          </span>
+                          <span>
+                            {turn.model}{" "}
+                            {compacted && <span class="badge warning">compact</span>}{" "}
+                            {expandable && (
+                              <span class="badge">
+                                {calls.length} {calls.length === 1 ? "tool" : "tools"}
+                              </span>
+                            )}
+                          </span>
+                        </span>
+                      </td>
+                      <td>
+                        <div class="ctx-cell">
+                          <div class="meter">
+                            <div
+                              class={`meter-fill ${compacted ? "chart-2" : "chart-6"}`}
+                              style={`width:${ctx > 0 ? Math.max(3, (ctx / visibleMaxCtx) * 100) : 0}%`}
+                            />
+                          </div>
+                          <span class="ctx-tok">{fmtTok(ctx)}</span>
+                        </div>
+                      </td>
+                      <td class="num">{fmtUsd(turn.cost_usd)}</td>
+                    </tr>
+                    {open && (
+                      <tr class="detail-row">
+                        <td colSpan={4}>
+                          <div class="tool-call-list">
+                            {calls.map((tc) => (
+                              <div class="tool-call-item" key={tc.call_id}>
+                                <span class="mono">
+                                  <strong>{tc.tool_name}</strong>{" "}
+                                  <span class="muted">· {formatCategory(tc.category)}</span>
+                                </span>
+                                <span class="muted">
+                                  {fmtBytes(tc.output_bytes)}
+                                  {tc.image_bytes > 0 ? ` + ${fmtBytes(tc.image_bytes)} img` : ""}
+                                </span>
+                                <span class="muted">{fmtMs(tc.duration_ms)}</span>
+                                <span>
+                                  {tc.is_error && <span class="badge critical">error</span>}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,270 @@
+/* MD3 Expressive List-Detail pane layout */
+.list-detail {
+  display: grid;
+  grid-template-columns: 360px minmax(0, 1fr);
+  gap: var(--wc-space-group);
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .list-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.session-list-pane {
+  background: var(--wc-card);
+  border-radius: var(--wc-radius-2xl);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (min-width: 961px) {
+  .session-list-pane {
+    position: sticky;
+    top: 84px;
+    max-height: calc(100vh - 108px);
+  }
+}
+
+.pane-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.pane-count {
+  font-size: var(--wc-text-label-medium);
+  font-weight: 600;
+  color: var(--wc-on-surface-variant);
+}
+
+.pane-sort {
+  font: inherit;
+  font-size: var(--wc-text-label-medium);
+  font-weight: 600;
+  padding: 4px 26px 4px 10px;
+  border: none;
+  border-radius: var(--wc-radius-lg);
+  background: var(--wc-tray);
+  color: var(--wc-on-surface);
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2369736b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  cursor: pointer;
+}
+
+.session-list-items {
+  display: grid;
+  gap: 6px;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.session-item {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: var(--wc-on-surface);
+  font: inherit;
+  padding: 11px 12px;
+  border-radius: var(--wc-radius-xl);
+  transition: background-color var(--wc-duration-effects) var(--wc-ease-effects);
+}
+
+.session-item:hover {
+  background: var(--wc-tray);
+}
+
+.session-item.active {
+  background: var(--wc-primary-container);
+  color: var(--wc-on-primary-container);
+}
+
+/* Stretched hit target keeps the agent badge button outside the select button in the DOM. */
+.session-item-select {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  position: static;
+}
+
+.session-item-select::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.session-item-select:focus-visible {
+  outline: none;
+}
+
+.session-item-select:focus-visible::after {
+  outline: 2px solid var(--wc-primary);
+  outline-offset: -2px;
+}
+
+.session-item-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--wc-text-body-small);
+}
+
+.session-item-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.session-item-cost {
+  flex: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-item-path {
+  font-family: var(--wc-font-mono);
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--wc-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-item.active .session-item-path,
+.session-item.active .session-item-meta {
+  color: color-mix(in srgb, var(--wc-on-primary-container) 82%, transparent);
+}
+
+.session-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--wc-on-surface-variant);
+  margin-top: 2px;
+}
+
+.session-item-meta .badge {
+  position: relative;
+  z-index: 1;
+}
+
+.session-detail-pane,
+.session-full-page {
+  display: grid;
+  gap: var(--wc-space-group);
+  align-content: start;
+  min-width: 0;
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+}
+
+.detail-stack {
+  display: grid;
+  gap: var(--wc-space-group);
+  min-width: 0;
+}
+
+.session-full-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wc-space-inline);
+}
+
+.detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--wc-space-stack);
+}
+
+.detail-header-main {
+  min-width: 0;
+}
+
+.detail-header-main .panel-title {
+  margin: 0;
+}
+
+.session-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--wc-on-surface-variant);
+}
+
+.detail-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--wc-space-inline);
+  flex: none;
+}
+
+.detail-metrics-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--wc-space-stack);
+  margin-top: var(--wc-space-stack);
+  padding-top: var(--wc-space-stack);
+  border-top: 1px solid color-mix(in srgb, var(--wc-outline-variant) 65%, transparent);
+}
+
+@media (max-width: 640px) {
+  .detail-metrics-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.detail-stat-label {
+  font-size: var(--wc-text-label-small);
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--wc-on-surface-variant);
+  margin-bottom: 2px;
+}
+
+.detail-stat-value {
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-detail-pane .tool-call-list,
+.session-full-page .tool-call-list {
+  background: var(--wc-panel);
+}
+
+.session-full-page .ctx-cell {
+  min-width: 240px;
+}

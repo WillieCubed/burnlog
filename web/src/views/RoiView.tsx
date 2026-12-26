@@ -1,0 +1,539 @@
+import { useMemo, useState } from "preact/hooks";
+import { DevicesResp, RoiResp, fmtNum, fmtUsd } from "../api";
+import { RoiMetric, RoiScatterChart } from "../charts";
+import { SortDir, SortHeader, TableSearch, toggleSort } from "../components/TableControls";
+import {
+  IconChevronRight,
+  IconClock,
+  IconDollar,
+  IconGauge,
+  IconGitCommit,
+  IconGitPullRequest,
+  IconLaptop,
+  IconRefresh,
+} from "../icons";
+import { RichTooltip, splitScopedLabel } from "../ui";
+
+function efficiencyPct(cost: number | null, medianCost: number | null): number {
+  if (cost === null || !Number.isFinite(cost) || cost < 0) return 0;
+  if (cost === 0) return 100;
+  if (medianCost === null || !Number.isFinite(medianCost) || medianCost <= 0) return 50;
+  return (medianCost / (medianCost + cost)) * 100;
+}
+
+function medianOf(values: number[]): number | null {
+  const valid = values.filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+  if (valid.length === 0) return null;
+  const mid = Math.floor(valid.length / 2);
+  return valid.length % 2 === 1 ? valid[mid] : (valid[mid - 1] + valid[mid]) / 2;
+}
+
+type RoiRow = RoiResp["rows"][number];
+type RoiSortKey = "repo_label" | "efficiency" | "spend_usd" | "volume" | "rate" | "extra";
+
+function metricRateOf(row: RoiRow, metric: RoiMetric): number | null {
+  if (metric === "prs") return row.cost_per_merged_pr;
+  if (metric === "hours") return row.cost_per_hour;
+  return row.cost_per_commit;
+}
+
+function metricVolumeOf(row: RoiRow, metric: RoiMetric): number {
+  if (metric === "prs") return row.merged_prs;
+  if (metric === "hours") return row.active_hours;
+  return row.commits;
+}
+
+function metricExtraOf(row: RoiRow, metric: RoiMetric): number | null {
+  if (metric === "prs") return row.commits;
+  if (metric === "hours") return row.sessions;
+  return row.cost_per_100_loc;
+}
+
+export function RoiView({
+  roi,
+  devices,
+  orgLabels,
+  syncingPrs,
+  onSyncPrs,
+  onOpenRepo,
+}: {
+  roi: RoiResp;
+  devices: DevicesResp;
+  orgLabels: Map<string, string>;
+  syncingPrs: boolean;
+  onSyncPrs: () => void;
+  onOpenRepo: (repoLabel: string) => void;
+}) {
+  const [metric, setMetric] = useState<RoiMetric>(() =>
+    roi.repos_scanned === 0 && roi.projects_total > 0 ? "hours" : "commits",
+  );
+  const [sortKey, setSortKey] = useState<RoiSortKey>("spend_usd");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [hoveredRepo, setHoveredRepo] = useState<string | null>(null);
+  const [tableQuery, setTableQuery] = useState("");
+
+  const handleSort = (col: RoiSortKey) => {
+    const [k, d] = toggleSort(sortKey, sortDir, col, col === "repo_label" ? "asc" : "desc");
+    setSortKey(k);
+    setSortDir(d);
+  };
+
+  const baseRows = useMemo(() => {
+    if (metric === "hours") return roi.rows;
+    return roi.rows.filter((r) => r.is_git_repo);
+  }, [roi.rows, metric]);
+
+  const { medianRate, avgRate, kpiCount, kpiVolumeText, kpiSpend, kpiSpendSub } = useMemo(() => {
+    const rates = baseRows
+      .map((r) => metricRateOf(r, metric))
+      .filter((v): v is number => v !== null && v > 0);
+    const med = medianOf(rates);
+    if (metric === "prs") {
+      const prRows = baseRows.filter((r) => r.merged_prs > 0);
+      const prSpend = prRows.reduce((acc, r) => acc + r.spend_usd, 0);
+      const prTotal = prRows.reduce((acc, r) => acc + r.merged_prs, 0);
+      return {
+        medianRate: med,
+        avgRate: prTotal > 0 ? prSpend / prTotal : null,
+        kpiCount: prRows.length,
+        kpiVolumeText: `${fmtNum(prTotal)} merged PRs`,
+        kpiSpend: prSpend,
+        kpiSpendSub: "Repos with merged PRs",
+      };
+    }
+    if (metric === "hours") {
+      const hrs = roi.total_active_hours;
+      return {
+        medianRate: med,
+        avgRate: hrs > 0 ? roi.total_all_spend_usd / hrs : null,
+        kpiCount: roi.projects_total,
+        kpiVolumeText: `${fmtNum(hrs, 1)} active hours`,
+        kpiSpend: roi.total_all_spend_usd,
+        kpiSpendSub: "Coding and non-coding projects",
+      };
+    }
+    return {
+      medianRate: med,
+      avgRate: roi.total_commits > 0 ? roi.total_spend_usd / roi.total_commits : null,
+      kpiCount: roi.repos_scanned,
+      kpiVolumeText: `${fmtNum(roi.total_commits)} commits`,
+      kpiSpend: roi.total_spend_usd,
+      kpiSpendSub: "Matched git repos",
+    };
+  }, [baseRows, metric, roi]);
+
+  const sortedRows = useMemo(() => {
+    const mul = sortDir === "asc" ? 1 : -1;
+    return [...baseRows].sort((a, b) => {
+      if (sortKey === "repo_label") return a.repo_label.localeCompare(b.repo_label) * mul;
+      if (sortKey === "efficiency") {
+        const ar = metricRateOf(a, metric);
+        const br = metricRateOf(b, metric);
+        if (ar === null && br === null) return 0;
+        if (ar === null) return 1;
+        if (br === null) return -1;
+        return (efficiencyPct(ar, medianRate) - efficiencyPct(br, medianRate)) * mul;
+      }
+      if (sortKey === "spend_usd") return (a.spend_usd - b.spend_usd) * mul;
+      if (sortKey === "volume") return (metricVolumeOf(a, metric) - metricVolumeOf(b, metric)) * mul;
+      if (sortKey === "rate") {
+        const av = metricRateOf(a, metric);
+        const bv = metricRateOf(b, metric);
+        if (av === null && bv === null) return 0;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        return (av - bv) * mul;
+      }
+      const av = metricExtraOf(a, metric);
+      const bv = metricExtraOf(b, metric);
+      if (av === null && bv === null) return 0;
+      if (av === null) return 1;
+      if (bv === null) return -1;
+      return (av - bv) * mul;
+    });
+  }, [baseRows, sortKey, sortDir, metric, medianRate]);
+
+  const visibleRows = useMemo(() => {
+    const q = tableQuery.trim().toLowerCase();
+    if (!q) return sortedRows;
+    return sortedRows.filter((r) => {
+      const display = splitScopedLabel(r.repo_label, orgLabels);
+      return (
+        r.repo_label.toLowerCase().includes(q) ||
+        display.primary.toLowerCase().includes(q) ||
+        (display.secondary ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [sortedRows, tableQuery, orgLabels]);
+
+  const copy =
+    metric === "prs"
+      ? {
+          entity: "Repository",
+          tableTitle: "Repositories",
+          countLabel: "Repos with PRs",
+          spendLabel: "PR-tracked spend",
+          medianLabel: "Median per PR",
+          volumeCol: "Merged PRs",
+          rateCol: "Per PR",
+          extraCol: "Commits",
+          unit: "PR",
+          note: "Merged PRs reflect local merge/squash subjects and synced GitHub history. PR size varies across teams, so treat this as a rough comparison.",
+          emptyMsg: "No local git repositories matched indexed session paths.",
+        }
+      : metric === "hours"
+        ? {
+            entity: "Project",
+            tableTitle: "Projects",
+            countLabel: "Active projects",
+            spendLabel: "Total spend",
+            medianLabel: "Median per hour",
+            volumeCol: "Active hrs",
+            rateCol: "Per hour",
+            extraCol: "Sessions",
+            unit: "hr",
+            note: "Active hours compare both coding and non-coding projects on the same clock. Parallel agents can make hourly spend rise even when total time drops.",
+            emptyMsg: "No projects matched indexed sessions in this window.",
+          }
+        : {
+            entity: "Repository",
+            tableTitle: "Repositories",
+            countLabel: "Code repos",
+            spendLabel: "Code repo spend",
+            medianLabel: "Median per commit",
+            volumeCol: "Commits",
+            rateCol: "Per commit",
+            extraCol: "Per 100 LOC",
+            unit: "commit",
+            note: "Proxy metric — commit cadence varies across agents and repos, so cost per commit has no universal baseline. Compare within this slice or switch to Merged PRs or Active hours.",
+            emptyMsg: "No local git repositories matched indexed session paths.",
+          };
+
+  const effTipBody =
+    medianRate !== null
+      ? `Relative to this slice's median (${fmtUsd(medianRate)}/${copy.unit}). Fuller bars mean lower spend per ${copy.unit}: 100% at $0, 50% at the median tick, and clay marks 2× median (${fmtUsd(medianRate * 2)}/${copy.unit}) or higher.`
+      : `Relative to this slice's median spend per ${copy.unit}. Fuller bars mean lower spend per ${copy.unit}, with clay marking 2× median or higher.`;
+
+  return (
+    <div class="section-stack">
+      <div class="roi-toolbar">
+        <div class="segmented" role="tablist" aria-label="Efficiency metric">
+          {(
+            [
+              ["commits", "Commits", <IconGitCommit size={14} />],
+              ["prs", "Merged PRs", <IconGitPullRequest size={14} />],
+              ["hours", "Active hours", <IconClock size={14} />],
+            ] as const
+          ).map(([id, label, icon]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={metric === id}
+              class={metric === id ? "active" : ""}
+              onClick={() => {
+                setMetric(id);
+                setHoveredRepo(null);
+              }}
+            >
+              {icon}
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+        {metric === "prs" && (
+          <div class="roi-toolbar-actions">
+            <button
+              type="button"
+              class="btn btn-compact"
+              disabled={syncingPrs}
+              onClick={onSyncPrs}
+            >
+              <IconRefresh size={14} />
+              <span>{syncingPrs ? "Syncing GitHub PRs…" : "Sync GitHub PRs"}</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div class="grid-kpi-3">
+        <div class="card">
+          <div class="kpi-label">
+            {metric === "prs" ? (
+              <IconGitPullRequest size={14} />
+            ) : metric === "hours" ? (
+              <IconClock size={14} />
+            ) : (
+              <IconGitCommit size={14} />
+            )}
+            <span>{copy.countLabel}</span>
+          </div>
+          <div class="kpi-value">{fmtNum(kpiCount)}</div>
+          <div class="kpi-sub">{kpiVolumeText}</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">
+            <IconDollar size={14} />
+            <span>{copy.spendLabel}</span>
+            <RichTooltip
+              title={copy.spendLabel}
+              body={
+                metric === "hours"
+                  ? "API-equivalent token spend across all matched coding and non-coding projects in the selected window."
+                  : "API-equivalent token spend from sessions matched to local git repositories and their linked worktrees."
+              }
+            />
+          </div>
+          <div class="kpi-value">{fmtUsd(kpiSpend)}</div>
+          <div class="kpi-sub">{kpiSpendSub}</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">
+            <IconGauge size={14} />
+            <span>{copy.medianLabel}</span>
+            <RichTooltip
+              title={copy.medianLabel}
+              body={`Middle value of spend per ${copy.unit} across visible rows. Less skewed by outliers than the overall average.`}
+            />
+          </div>
+          <div class="kpi-value">{medianRate !== null ? fmtUsd(medianRate) : "—"}</div>
+          <div class="kpi-sub">
+            {avgRate !== null ? `Avg ${fmtUsd(avgRate)} / ${copy.unit}` : `No ${copy.unit} data`}
+          </div>
+        </div>
+      </div>
+
+      {baseRows.length === 0 ? (
+        <div class="card empty-state">{copy.emptyMsg}</div>
+      ) : (
+        <>
+          <RoiScatterChart
+            rows={sortedRows}
+            metric={metric}
+            medianRate={medianRate}
+            note={copy.note}
+            hoveredRepo={hoveredRepo}
+            onHover={setHoveredRepo}
+            onSelect={onOpenRepo}
+          />
+          <div class="card">
+            <div class="panel-head">
+              <h2 class="panel-title">{copy.tableTitle}</h2>
+              <div class="panel-head-actions">
+                <TableSearch
+                  value={tableQuery}
+                  onChange={setTableQuery}
+                  placeholder={`Search ${copy.tableTitle.toLowerCase()}…`}
+                  ariaLabel={`Filter ${copy.tableTitle.toLowerCase()}`}
+                  shown={visibleRows.length}
+                  total={sortedRows.length}
+                />
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <SortHeader
+                      label={copy.entity}
+                      col="repo_label"
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      onSort={handleSort}
+                    />
+                    <SortHeader
+                      label="Efficiency"
+                      col="efficiency"
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      tooltip={{
+                        title: `Relative ${copy.unit} efficiency`,
+                        body: effTipBody,
+                      }}
+                      onSort={handleSort}
+                    />
+                    <SortHeader
+                      label="Spend"
+                      col="spend_usd"
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      align="num"
+                      tooltip={{
+                        title: "Attributed spend",
+                        body: "API-equivalent token spend from sessions attributed to this project.",
+                      }}
+                      onSort={handleSort}
+                    />
+                    <SortHeader
+                      label={copy.volumeCol}
+                      col="volume"
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      align="num"
+                      onSort={handleSort}
+                    />
+                    <SortHeader
+                      label={copy.rateCol}
+                      col="rate"
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      align="num"
+                      tooltip={{
+                        title: `Spend per ${copy.unit}`,
+                        body: `Attributed spend divided by ${copy.volumeCol.toLowerCase()} in the selected date window.`,
+                      }}
+                      onSort={handleSort}
+                    />
+                    <SortHeader
+                      label={copy.extraCol}
+                      col="extra"
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      align="num"
+                      tooltip={
+                        metric === "commits"
+                          ? {
+                              title: "Spend per 100 net lines",
+                              body: "Attributed repository spend per 100 net lines changed across matched commits.",
+                            }
+                          : undefined
+                      }
+                      onSort={handleSort}
+                    />
+                    <th class="row-chev-cell" aria-hidden="true" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} class="empty-state" style="padding:18px;">
+                        No {copy.tableTitle.toLowerCase()} match &ldquo;{tableQuery.trim()}&rdquo;.
+                      </td>
+                    </tr>
+                  ) : (
+                    visibleRows.slice(0, 40).map((r) => {
+                      const isCross = hoveredRepo === r.repo_label;
+                      const rate = metricRateOf(r, metric);
+                      const effPct = efficiencyPct(rate, medianRate);
+                      const isOutlier =
+                        rate !== null &&
+                        medianRate !== null &&
+                        medianRate > 0 &&
+                        rate >= medianRate * 2;
+                      const display = splitScopedLabel(r.repo_label, orgLabels);
+                      const volume = metricVolumeOf(r, metric);
+                      const extra = metricExtraOf(r, metric);
+                      return (
+                        <tr
+                          key={r.repo_label}
+                          class={isCross ? "clickable row-cross-hover" : "clickable"}
+                          tabIndex={0}
+                          onMouseEnter={() => setHoveredRepo(r.repo_label)}
+                          onMouseLeave={() => setHoveredRepo(null)}
+                          onClick={() => onOpenRepo(r.repo_label)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              onOpenRepo(r.repo_label);
+                            }
+                          }}
+                        >
+                          <td>
+                            <span class="cell-stack">
+                              <span class="cell-primary">{display.primary}</span>
+                              {display.secondary && (
+                                <span class="cell-secondary">{display.secondary}</span>
+                              )}
+                            </span>
+                          </td>
+                          <td class="inline-bar-cell">
+                            <div
+                              class="efficiency-meter"
+                              title={
+                                rate !== null
+                                  ? `${Math.round(effPct)}% vs. median (${fmtUsd(rate)}/${copy.unit}${medianRate !== null ? `; 50% at ${fmtUsd(medianRate)}/${copy.unit}` : ""})`
+                                  : `No ${copy.unit} data in range`
+                              }
+                              aria-label={
+                                rate !== null
+                                  ? `${Math.round(effPct)}% relative efficiency at ${fmtUsd(rate)} per ${copy.unit}`
+                                  : `No ${copy.unit} data`
+                              }
+                            >
+                              <div class="meter">
+                                <div
+                                  class={isOutlier ? "meter-fill chart-2" : "meter-fill chart-1"}
+                                  style={`width: ${rate !== null ? Math.max(2, effPct) : 0}%`}
+                                />
+                              </div>
+                              <span class="meter-benchmark" aria-hidden="true" />
+                            </div>
+                          </td>
+                          <td class="num">{fmtUsd(r.spend_usd)}</td>
+                          <td class="num">
+                            {metric === "hours" ? fmtNum(volume, 1) : fmtNum(volume)}
+                          </td>
+                          <td class="num">{rate !== null ? fmtUsd(rate) : "—"}</td>
+                          <td class="num">
+                            {metric === "commits"
+                              ? extra !== null
+                                ? fmtUsd(extra)
+                                : "—"
+                              : fmtNum(extra ?? 0)}
+                          </td>
+                          <td class="row-chev-cell">
+                            <IconChevronRight size={14} class="row-chev" />
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      <div class="card">
+        <h2 class="panel-title">Devices</h2>
+        <p class="muted device-line" style="font-size:14px;">
+          <IconLaptop size={15} />
+          <span>Local device:</span>
+          <strong class="mono">{devices.local_device}</strong>
+        </p>
+        {devices.peers.length === 0 ? (
+          <div class="empty-state" style="padding:20px;">
+            No remote sync peers yet. Run{" "}
+            <span class="mono">burnlog sync pull --peer &lt;host&gt;</span> or sync via folder/S3.
+          </div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Device</th>
+                <th>Transport</th>
+                <th>Endpoint</th>
+                <th class="num">Last sync</th>
+              </tr>
+            </thead>
+            <tbody>
+              {devices.peers.map((p) => (
+                <tr key={`${p.device_id}-${p.transport}`}>
+                  <td class="mono">{p.device_id}</td>
+                  <td>
+                    <span class="badge">{p.transport}</span>
+                  </td>
+                  <td class="mono muted">{p.endpoint}</td>
+                  <td class="num">
+                    {p.last_sync_ms > 0 ? new Date(p.last_sync_ms).toLocaleString() : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
