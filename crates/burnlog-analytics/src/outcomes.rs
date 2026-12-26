@@ -8,7 +8,7 @@ use burnlog_core::{IndexStore, SessionRecord};
 use serde::Serialize;
 
 use crate::filter::QueryFilter;
-use crate::rollups::{SqlTurnFilter, filtered_session_costs_by_model};
+use crate::rollups::{SqlTurnFilter, TOOL_CALL_JOIN, filtered_session_costs_by_model};
 use crate::shared::filtered_deduped_sessions;
 
 /// Tracked outcome entry returned from the local `outcomes` table.
@@ -108,9 +108,7 @@ pub fn query_outcomes(
     let tf = SqlTurnFilter::from_query(filter);
     let sql = format!(
         "SELECT c.session_key, c.category, c.git_commit_sha
-         FROM tool_calls c
-         JOIN turns t ON t.session_key = c.session_key AND t.turn_id = c.turn_id
-         JOIN sessions s ON s.session_key = t.session_key
+         {TOOL_CALL_JOIN}
          {}",
         tf.where_clause(false)
     );

@@ -7,7 +7,7 @@ use burnlog_core::{IndexStore, TokenCounts};
 use burnlog_pricing::PricingResolver;
 use serde::Serialize;
 
-use crate::rollups::{QueryFilter, SqlTurnFilter};
+use crate::rollups::{QueryFilter, SqlTurnFilter, TOOL_CALL_JOIN};
 use crate::shared::filtered_deduped_sessions;
 
 #[derive(Debug, Clone, Serialize)]
@@ -129,9 +129,7 @@ pub fn query_bloat(
     let mut tools_by_sess: HashMap<String, HashMap<String, Vec<ToolLite>>> = HashMap::new();
     let c_sql = format!(
         "SELECT c.session_key, c.turn_id, c.category, c.output_bytes + c.image_bytes, c.est_injected_tokens
-         FROM tool_calls c
-         JOIN turns t ON t.session_key = c.session_key AND t.turn_id = c.turn_id
-         JOIN sessions s ON s.session_key = t.session_key
+         {TOOL_CALL_JOIN}
          {}",
         tf.where_clause(false)
     );

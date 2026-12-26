@@ -29,6 +29,14 @@ pub(crate) fn sql_like_contains_pattern(needle: &str) -> String {
     out
 }
 
+/// Joins each tool call to its turn and session.
+///
+/// `CROSS JOIN` fixes the order in SQLite. Left to choose, it starts from `turns` and reads every
+/// tool call in the session for each turn, which takes minutes when sessions are long.
+pub(crate) const TOOL_CALL_JOIN: &str = "FROM tool_calls c
+         CROSS JOIN turns t ON t.session_key = c.session_key AND t.turn_id = c.turn_id
+         CROSS JOIN sessions s ON s.session_key = t.session_key";
+
 /// Normalized `QueryFilter` predicates pushed directly into SQLite `WHERE` clauses.
 pub(crate) struct SqlTurnFilter {
     pub(crate) since_ms: Option<i64>,
@@ -608,6 +616,7 @@ fn format_iso(ts_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use burnlog_core::{ParseBatch, SessionRecord, TurnRecord};
 
     #[test]
@@ -688,6 +697,30 @@ mod tests {
 
         let plain = query_rollup(&store, "daily", &filter, None, None).unwrap();
         assert!(plain.rows.iter().all(|r| r.by_model.is_empty()));
+    }
+
+    #[test]
+    fn tool_call_join_looks_up_one_turn_per_call() {
+        let store = IndexStore::open_in_memory().unwrap();
+        let since = QueryFilter {
+            since: Some("2026-01-01".into()),
+            ..Default::default()
+        };
+        for filter in [QueryFilter::default(), since] {
+            let tf = SqlTurnFilter::from_query(&filter);
+            let sql = format!(
+                "EXPLAIN QUERY PLAN SELECT c.category {TOOL_CALL_JOIN} {}",
+                tf.where_clause(false)
+            );
+            let mut stmt = store.conn().prepare(&sql).unwrap();
+            let plan: Vec<String> = stmt
+                .query_map(tf.params(), |r| r.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(plan[0].starts_with("SCAN c"), "{plan:?}");
+            assert!(plan[1].contains("session_key=? AND turn_id=?"), "{plan:?}");
+        }
     }
 
     #[test]
