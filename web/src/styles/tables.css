@@ -156,6 +156,7 @@ td:last-child {
 
 th.num {
   text-align: right;
+  font-size: var(--wc-text-label-medium);
 }
 
 .th-inner {

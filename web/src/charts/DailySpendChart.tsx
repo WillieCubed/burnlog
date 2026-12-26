@@ -262,7 +262,8 @@ export function DailySpendChart({
     if (buckets.length === 0) return [];
     const target = Math.min(5, buckets.length);
     if (target <= 1) return [{ idx: 0, label: buckets[0].shortLabel }];
-    const minSpacingPx = 62;
+    // The first and last labels hang inward from the edge, so they reach further than a centred one.
+    const minSpacingPx = 72;
     const rawStep = Math.max(1, Math.ceil(minSpacingPx / Math.max(slotW, 1)));
     const stride = Math.max(rawStep, Math.ceil((buckets.length - 1) / (target - 1)));
     const out: { idx: number; label: string }[] = [];
@@ -272,7 +273,7 @@ export function DailySpendChart({
     const lastIdx = buckets.length - 1;
     const prevIdx = out[out.length - 1]?.idx ?? -1;
     if (prevIdx !== lastIdx) {
-      if ((lastIdx - prevIdx) * slotW >= 54) {
+      if ((lastIdx - prevIdx) * slotW >= minSpacingPx) {
         out.push({ idx: lastIdx, label: buckets[lastIdx].shortLabel });
       } else if (out.length > 1) {
         out[out.length - 1] = { idx: lastIdx, label: buckets[lastIdx].shortLabel };
