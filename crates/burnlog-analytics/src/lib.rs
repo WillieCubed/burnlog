@@ -11,7 +11,10 @@ pub mod tools;
 pub use audit::{AuditFinding, AuditReport, query_audit};
 pub use bloat::{BloatCategoryRow, BloatReport, BloatSessionRow, query_bloat};
 pub use hours::{HoursReport, query_hours};
-pub use report::{AttributionReport, AttributionRow, TopSessionRow, query_report, query_top};
+pub use report::{
+    AttributionReport, AttributionRow, SessionsPage, SessionsQuery, TopSessionRow, query_report,
+    query_sessions_page, query_top,
+};
 pub use roi::{RoiReport, RoiRow, query_roi, scan_git_log};
 pub use rollups::{
     BillingBlock, PlanSummary, QueryFilter, RollupReport, RollupRow, SourceSummary,
