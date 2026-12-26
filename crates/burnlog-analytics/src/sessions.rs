@@ -1,6 +1,6 @@
 //! Deduplicated session listing, filtering, sorting, and pagination.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use burnlog_attribution::ManifestResolver;
@@ -8,6 +8,7 @@ use burnlog_core::{IndexStore, SessionRecord};
 use serde::Serialize;
 
 use crate::filter::QueryFilter;
+use crate::rollups::filtered_session_costs_by_model;
 use crate::shared::filtered_deduped_sessions;
 
 #[derive(Debug, Clone, Serialize)]
@@ -82,7 +83,17 @@ pub fn query_sessions_page(
     filter: &QueryFilter,
     params: &SessionsQuery,
 ) -> Result<SessionsPage> {
-    let deduped = filtered_deduped_sessions(store, filter)?;
+    let mut deduped = filtered_deduped_sessions(store, filter)?;
+    let allowed_sessions: HashSet<String> = deduped.iter().map(|s| s.session_key.clone()).collect();
+    if let Some(model_costs) = filtered_session_costs_by_model(store, filter, &allowed_sessions)? {
+        deduped.retain_mut(|s| {
+            let Some(&cost) = model_costs.get(&s.session_key) else {
+                return false;
+            };
+            s.total_cost_usd = cost;
+            true
+        });
+    }
     let by_key: HashMap<String, &SessionRecord> =
         deduped.iter().map(|s| (s.session_key.clone(), s)).collect();
 
@@ -389,5 +400,74 @@ mod tests {
         assert!(!page2.has_more);
         assert_eq!(page2.rows.len(), 1);
         assert_eq!(page2.rows[0].session_key, "dev1:claude:s1");
+    }
+
+    #[test]
+    fn filters_sessions_by_model_with_request_dedup() {
+        use burnlog_core::{TokenCounts, TurnRecord};
+
+        let (mut store, resolver) = seed_store();
+        let make_turn =
+            |sk: &str, tid: &str, model: &str, ts_ms: i64, cost: f64, rk: Option<&str>| {
+                TurnRecord {
+                    session_key: sk.into(),
+                    turn_id: tid.into(),
+                    parent_turn_id: None,
+                    model: model.into(),
+                    timestamp_ms: ts_ms,
+                    cwd: None,
+                    tokens: TokenCounts::default(),
+                    cost_usd: cost,
+                    is_unpriced: false,
+                    duration_ms: None,
+                    is_sidechain: false,
+                    request_key: rk.map(str::to_string),
+                }
+            };
+        store
+            .upsert_parse_batch(&ParseBatch {
+                turns: vec![
+                    make_turn(
+                        "dev1:claude:s1",
+                        "t1",
+                        "claude-opus",
+                        ts(2026, 11, 20, 10),
+                        100.0,
+                        Some("r1"),
+                    ),
+                    make_turn(
+                        "dev1:claude:s1",
+                        "t2",
+                        "claude-haiku",
+                        ts(2026, 11, 20, 11),
+                        20.0,
+                        Some("r2"),
+                    ),
+                    make_turn(
+                        "dev1:codex:s2",
+                        "t1",
+                        "gpt-5",
+                        ts(2026, 11, 27, 9),
+                        45.0,
+                        None,
+                    ),
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let page = query_sessions_page(
+            &store,
+            &resolver,
+            &QueryFilter {
+                model: Some("opus".into()),
+                ..QueryFilter::default()
+            },
+            &SessionsQuery::default(),
+        )
+        .unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.rows[0].session_key, "dev1:claude:s1");
+        assert!((page.rows[0].cost_usd - 100.0).abs() < 1e-6);
     }
 }

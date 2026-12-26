@@ -1,13 +1,14 @@
 //! Compaction-aware causal context-bloat attribution engine with exact cost conservation.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
 use burnlog_core::{IndexStore, TokenCounts};
 use burnlog_pricing::PricingResolver;
 use serde::Serialize;
 
-use crate::rollups::QueryFilter;
+use crate::rollups::{QueryFilter, SqlTurnFilter};
+use crate::shared::filtered_deduped_sessions;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BloatCategoryRow {
@@ -47,7 +48,6 @@ pub struct BloatReport {
 struct TurnLite {
     turn_id: String,
     model: String,
-    ts_ms: i64,
     tokens: TokenCounts,
     cost_usd: f64,
 }
@@ -71,46 +71,34 @@ pub fn query_bloat(
     filter: &QueryFilter,
     limit: usize,
 ) -> Result<BloatReport> {
-    let mut sess_src: HashMap<String, String> = HashMap::new();
-    let mut s_stmt = store
-        .conn()
-        .prepare("SELECT session_key, source, device_id FROM sessions")?;
-    for row in s_stmt.query_map([], |r| {
+    let sess_src: HashMap<String, String> = filtered_deduped_sessions(store, filter)?
+        .into_iter()
+        .map(|s| (s.session_key, s.source))
+        .collect();
+    let tf = SqlTurnFilter::from_query(filter);
+
+    let mut turns_by_sess: HashMap<String, Vec<TurnLite>> = HashMap::new();
+    let mut kept_turns: HashSet<(String, String)> = HashSet::new();
+    let mut seen_req_keys: HashSet<(String, String)> = HashSet::new();
+    let t_sql = format!(
+        "SELECT t.session_key, s.source, t.turn_id, t.model,
+                t.input_tokens, t.output_tokens, t.cache_read_tokens,
+                t.cache_write_5m_tokens, t.cache_write_1h_tokens, t.reasoning_tokens,
+                t.cost_usd, t.request_key
+         FROM turns t
+         JOIN sessions s ON s.session_key = t.session_key
+         {}
+         ORDER BY t.session_key ASC, t.timestamp_ms ASC, t.turn_id ASC",
+        tf.where_clause(false)
+    );
+    let mut t_stmt = store.conn().prepare(&t_sql)?;
+    for row in t_stmt.query_map(tf.params(), |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-        ))
-    })? {
-        let (sk, src, dev) = row?;
-        if let Some(d) = filter.device.as_deref()
-            && dev != d
-        {
-            continue;
-        }
-        if let Some(sf) = filter.source.as_deref()
-            && src != sf
-        {
-            continue;
-        }
-        sess_src.insert(sk, src);
-    }
-
-    let mut turns_by_sess: HashMap<String, Vec<TurnLite>> = HashMap::new();
-    let mut t_stmt = store.conn().prepare(
-        "SELECT session_key, turn_id, model, timestamp_ms,
-                input_tokens, output_tokens, cache_read_tokens,
-                cache_write_5m_tokens, cache_write_1h_tokens, reasoning_tokens, cost_usd
-         FROM turns
-         ORDER BY session_key ASC, timestamp_ms ASC, turn_id ASC",
-    )?;
-    for row in t_stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
             TurnLite {
-                turn_id: r.get(1)?,
-                model: r.get(2)?,
-                ts_ms: r.get(3)?,
+                turn_id: r.get(2)?,
+                model: r.get(3)?,
                 tokens: TokenCounts {
                     input: r.get::<_, i64>(4)?.max(0) as u64,
                     output: r.get::<_, i64>(5)?.max(0) as u64,
@@ -121,20 +109,34 @@ pub fn query_bloat(
                 },
                 cost_usd: r.get(10)?,
             },
+            r.get::<_, Option<String>>(11)?,
         ))
     })? {
-        let (sk, tl) = row?;
-        if sess_src.contains_key(&sk) {
-            turns_by_sess.entry(sk).or_default().push(tl);
+        let (sk, src, tl, request_key) = row?;
+        if !sess_src.contains_key(&sk) {
+            continue;
         }
+        if let Some(ref rk) = request_key
+            && !rk.is_empty()
+            && !seen_req_keys.insert((src, rk.clone()))
+        {
+            continue;
+        }
+        kept_turns.insert((sk.clone(), tl.turn_id.clone()));
+        turns_by_sess.entry(sk).or_default().push(tl);
     }
 
     let mut tools_by_sess: HashMap<String, HashMap<String, Vec<ToolLite>>> = HashMap::new();
-    let mut c_stmt = store.conn().prepare(
-        "SELECT session_key, turn_id, category, output_bytes + image_bytes, est_injected_tokens
-         FROM tool_calls",
-    )?;
-    for row in c_stmt.query_map([], |r| {
+    let c_sql = format!(
+        "SELECT c.session_key, c.turn_id, c.category, c.output_bytes + c.image_bytes, c.est_injected_tokens
+         FROM tool_calls c
+         JOIN turns t ON t.session_key = c.session_key AND t.turn_id = c.turn_id
+         JOIN sessions s ON s.session_key = t.session_key
+         {}",
+        tf.where_clause(false)
+    );
+    let mut c_stmt = store.conn().prepare(&c_sql)?;
+    for row in c_stmt.query_map(tf.params(), |r| {
         Ok((
             r.get::<_, String>(0)?,
             ToolLite {
@@ -146,7 +148,7 @@ pub fn query_bloat(
         ))
     })? {
         let (sk, tc) = row?;
-        if sess_src.contains_key(&sk) {
+        if kept_turns.contains(&(sk.clone(), tc.turn_id.clone())) {
             tools_by_sess
                 .entry(sk)
                 .or_default()
@@ -271,7 +273,6 @@ fn analyze_session_bloat(
     let mut baseline_weight = 0.0f64;
 
     for turn in turns {
-        let _ = turn.ts_ms;
         total_cost += turn.cost_usd;
         let ctx_tokens = turn.tokens.context_tokens();
 
@@ -378,7 +379,6 @@ mod tests {
             TurnLite {
                 turn_id: "t1".into(),
                 model: "model-a".into(),
-                ts_ms: 1000,
                 tokens: TokenCounts {
                     input: 10_000,
                     output: 500,
@@ -389,7 +389,6 @@ mod tests {
             TurnLite {
                 turn_id: "t2".into(),
                 model: "model-a".into(),
-                ts_ms: 2000,
                 tokens: TokenCounts {
                     input: 2_000,
                     cache_read: 50_000,
@@ -402,7 +401,6 @@ mod tests {
             TurnLite {
                 turn_id: "t3".into(),
                 model: "model-a".into(),
-                ts_ms: 3000,
                 tokens: TokenCounts {
                     input: 2_000,
                     cache_read: 10_000,
@@ -427,5 +425,215 @@ mod tests {
         assert!(res.tool_bloat_usd > 0.0);
         let sum = res.direct_gen_usd + res.baseline_ctx_usd + res.tool_bloat_usd;
         assert!((sum - res.total_cost_usd).abs() < 1e-9);
+    }
+
+    #[test]
+    fn query_bloat_filters_dates_model_and_dedups_sessions_and_requests() {
+        use burnlog_core::{ParseBatch, SessionRecord, ToolCallRecord, TurnRecord};
+        use chrono::TimeZone;
+
+        let ts = |y: i32, m: u32, d: u32, h: u32| -> i64 {
+            chrono::Utc
+                .with_ymd_and_hms(y, m, d, h, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis()
+        };
+        let make_sess = |dev: &str, id: &str, start: i64, end: i64, cost: f64| SessionRecord {
+            session_key: format!("{dev}:claude:{id}"),
+            device_id: dev.into(),
+            source: "claude".into(),
+            native_id: id.into(),
+            parent_session_key: None,
+            title_redacted: None,
+            cwd_primary: None,
+            org: None,
+            project: None,
+            repo: None,
+            started_at_ms: start,
+            ended_at_ms: end,
+            duration_active_ms: 0,
+            total_cost_usd: cost,
+            is_local_model: false,
+            raw_extra_json: None,
+            work_mode: None,
+            user_prompts: 0,
+        };
+        let make_turn =
+            |sk: &str, tid: &str, model: &str, ts_ms: i64, cost: f64, rk: Option<&str>| {
+                TurnRecord {
+                    session_key: sk.into(),
+                    turn_id: tid.into(),
+                    parent_turn_id: None,
+                    model: model.into(),
+                    timestamp_ms: ts_ms,
+                    cwd: None,
+                    tokens: TokenCounts {
+                        input: 5_000,
+                        output: 500,
+                        cache_read: 10_000,
+                        ..Default::default()
+                    },
+                    cost_usd: cost,
+                    is_unpriced: false,
+                    duration_ms: None,
+                    is_sidechain: false,
+                    request_key: rk.map(str::to_string),
+                }
+            };
+        let make_tc = |sk: &str, tid: &str, cid: &str| ToolCallRecord {
+            session_key: sk.into(),
+            turn_id: tid.into(),
+            call_id: cid.into(),
+            tool_name: "Bash".into(),
+            category: "shell".into(),
+            timestamp_ms: 0,
+            duration_ms: Some(100),
+            input_bytes: 0,
+            output_bytes: 40_000,
+            image_bytes: 0,
+            est_injected_tokens: 10_000,
+            is_error: false,
+            is_ci_poll: false,
+            is_ci_log: false,
+            is_sleep_wait: false,
+            git_commit_sha: None,
+        };
+
+        let mut store = IndexStore::open_in_memory().unwrap();
+        store
+            .upsert_parse_batch(&ParseBatch {
+                sessions: vec![
+                    make_sess(
+                        "dev-a",
+                        "s1",
+                        ts(2026, 11, 10, 10),
+                        ts(2026, 11, 10, 12),
+                        1.0,
+                    ),
+                    make_sess(
+                        "dev-b",
+                        "s1",
+                        ts(2026, 11, 10, 10),
+                        ts(2026, 11, 10, 12),
+                        5.0,
+                    ),
+                    make_sess(
+                        "dev-b",
+                        "s2",
+                        ts(2026, 11, 10, 11),
+                        ts(2026, 11, 10, 12),
+                        4.0,
+                    ),
+                    make_sess(
+                        "dev-b",
+                        "old",
+                        ts(2026, 10, 1, 10),
+                        ts(2026, 10, 1, 11),
+                        9.0,
+                    ),
+                    make_sess("dev-b", "undated", 0, 0, 2.0),
+                ],
+                turns: vec![
+                    make_turn(
+                        "dev-a:claude:s1",
+                        "t1",
+                        "claude-opus",
+                        ts(2026, 11, 10, 10),
+                        1.0,
+                        Some("r1"),
+                    ),
+                    make_turn(
+                        "dev-b:claude:s1",
+                        "t1",
+                        "claude-opus",
+                        ts(2026, 11, 10, 10),
+                        3.0,
+                        Some("r1"),
+                    ),
+                    make_turn(
+                        "dev-b:claude:s1",
+                        "t2",
+                        "claude-haiku",
+                        ts(2026, 11, 10, 11),
+                        2.0,
+                        Some("r2"),
+                    ),
+                    // Duplicate request_key r1 in another session must be skipped.
+                    make_turn(
+                        "dev-b:claude:s2",
+                        "t1",
+                        "claude-opus",
+                        ts(2026, 11, 10, 11),
+                        3.0,
+                        Some("r1"),
+                    ),
+                    make_turn(
+                        "dev-b:claude:s2",
+                        "t2",
+                        "claude-opus",
+                        ts(2026, 11, 10, 12),
+                        1.0,
+                        Some("r3"),
+                    ),
+                    make_turn(
+                        "dev-b:claude:old",
+                        "t1",
+                        "claude-opus",
+                        ts(2026, 10, 1, 10),
+                        9.0,
+                        None,
+                    ),
+                    make_turn("dev-b:claude:undated", "t1", "claude-opus", 0, 2.0, None),
+                ],
+                tool_calls: vec![
+                    // upsert_parse_batch normalizes turn_id to request_key when set.
+                    make_tc("dev-b:claude:s1", "r1", "c1"),
+                    make_tc("dev-b:claude:s2", "r1", "c-dup"),
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let pricing = PricingResolver::from_models(BTreeMap::new());
+        let rep = query_bloat(
+            &store,
+            &pricing,
+            &QueryFilter {
+                since: Some("2026-11-10".into()),
+                until: Some("2026-11-10".into()),
+                model: Some("OPUS".into()),
+                ..QueryFilter::default()
+            },
+            10,
+        )
+        .unwrap();
+        assert_eq!(rep.sessions_analyzed, 2);
+        // dev-b:s1:t1 (3.0) + dev-b:s2:t2 (1.0); dup r1, haiku, old, undated excluded.
+        assert!((rep.total_cost_usd - 4.0).abs() < 1e-6);
+        assert!(rep.conservation_delta_usd < 1e-6);
+        let shell_calls: usize = rep
+            .by_category
+            .iter()
+            .filter(|c| c.category == "shell")
+            .map(|c| c.calls)
+            .sum();
+        assert_eq!(shell_calls, 1);
+
+        // include_undated pulls in the timestamp-0 opus turn (+2.0).
+        let with_undated = query_bloat(
+            &store,
+            &pricing,
+            &QueryFilter {
+                since: Some("2026-11-10".into()),
+                until: Some("2026-11-10".into()),
+                model: Some("opus".into()),
+                include_undated: true,
+                ..QueryFilter::default()
+            },
+            10,
+        )
+        .unwrap();
+        assert!((with_undated.total_cost_usd - 6.0).abs() < 1e-6);
     }
 }

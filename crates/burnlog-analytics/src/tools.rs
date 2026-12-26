@@ -1,12 +1,13 @@
 //! Single-pass SQLite tool-call spend, duration, payload bloat, and CI-waste profiler.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
 use burnlog_core::IndexStore;
 use serde::Serialize;
 
-use crate::rollups::QueryFilter;
+use crate::rollups::{QueryFilter, SqlTurnFilter};
+use crate::shared::filtered_deduped_sessions;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolCategoryRow {
@@ -69,71 +70,64 @@ struct CatAcc {
 
 /// Analyze tool-call spend, errors, durations, payload sizes, and CI waste from SQLite.
 pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsReport> {
-    let (since_ms, until_ms) = filter.bounds_ms();
-    let has_bounds = since_ms.is_some() || until_ms.is_some();
+    let allowed_sessions: HashSet<String> = filtered_deduped_sessions(store, filter)?
+        .into_iter()
+        .map(|s| s.session_key)
+        .collect();
+    let tf = SqlTurnFilter::from_query(filter);
 
     // Load turn cost map and count tool calls per `(session_key, turn_id)` so each turn's
     // direct cost splits cleanly without double-counting multi-tool turns.
-    let mut turn_meta: HashMap<(String, String), (String, f64, i64)> = HashMap::new();
+    let mut turn_meta: HashMap<(String, String), (String, f64)> = HashMap::new();
     let mut sess_cost: HashMap<String, (String, f64)> = HashMap::new();
-    let mut t_stmt = store.conn().prepare(
-        "SELECT t.session_key, t.turn_id, s.source, s.device_id, t.cost_usd, t.timestamp_ms
+    let mut seen_req_keys: HashSet<(String, String)> = HashSet::new();
+    let t_sql = format!(
+        "SELECT t.session_key, t.turn_id, s.source, t.cost_usd, t.request_key
          FROM turns t
-         JOIN sessions s ON s.session_key = t.session_key",
-    )?;
-    let t_rows = t_stmt.query_map([], |r| {
+         JOIN sessions s ON s.session_key = t.session_key
+         {}
+         ORDER BY t.timestamp_ms ASC, t.session_key ASC, t.turn_id ASC",
+        tf.where_clause(false)
+    );
+    let mut t_stmt = store.conn().prepare(&t_sql)?;
+    let t_rows = t_stmt.query_map(tf.params(), |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, f64>(4)?,
-            r.get::<_, i64>(5)?,
+            r.get::<_, f64>(3)?,
+            r.get::<_, Option<String>>(4)?,
         ))
     })?;
     for row in t_rows {
-        let (sk, tid, src, dev, cost, ts) = row?;
-        if let Some(d) = filter.device.as_deref()
-            && dev != d
-        {
+        let (sk, tid, src, cost, request_key) = row?;
+        if !allowed_sessions.contains(&sk) {
             continue;
         }
-        if let Some(sf) = filter.source.as_deref()
-            && src != sf
+        if let Some(ref rk) = request_key
+            && !rk.is_empty()
+            && !seen_req_keys.insert((src.clone(), rk.clone()))
         {
             continue;
-        }
-        if has_bounds {
-            if ts <= 0 {
-                if !filter.include_undated {
-                    continue;
-                }
-            } else {
-                if let Some(lo) = since_ms
-                    && ts < lo
-                {
-                    continue;
-                }
-                if let Some(hi) = until_ms
-                    && ts > hi
-                {
-                    continue;
-                }
-            }
         }
         let sc = sess_cost
             .entry(sk.clone())
             .or_insert_with(|| (src.clone(), 0.0));
         sc.1 += cost;
-        turn_meta.insert((sk, tid), (src, cost, ts));
+        turn_meta.insert((sk, tid), (src, cost));
     }
 
     let mut tc_counts: HashMap<(String, String), usize> = HashMap::new();
-    let mut c_stmt = store.conn().prepare(
-        "SELECT session_key, turn_id, tool_name, category, duration_ms, output_bytes, image_bytes,
-                is_error, is_ci_poll, is_ci_log, is_sleep_wait
-         FROM tool_calls",
-    )?;
+    let c_sql = format!(
+        "SELECT c.session_key, c.turn_id, c.tool_name, c.category, c.duration_ms,
+                c.output_bytes, c.image_bytes, c.is_error, c.is_ci_poll, c.is_ci_log, c.is_sleep_wait
+         FROM tool_calls c
+         JOIN turns t ON t.session_key = c.session_key AND t.turn_id = c.turn_id
+         JOIN sessions s ON s.session_key = t.session_key
+         {}",
+        tf.where_clause(false)
+    );
+    let mut c_stmt = store.conn().prepare(&c_sql)?;
     struct TcRow {
         sk: String,
         tid: String,
@@ -148,7 +142,7 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
         is_sleep_wait: bool,
     }
     let mut calls = Vec::new();
-    let c_rows = c_stmt.query_map([], |r| {
+    let c_rows = c_stmt.query_map(tf.params(), |r| {
         Ok(TcRow {
             sk: r.get(0)?,
             tid: r.get(1)?,
@@ -177,7 +171,7 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
     let mut waste_by_session: HashMap<String, (String, f64, usize, u64)> = HashMap::new();
     let mut total_cost = 0.0f64;
 
-    for ((sk, tid), (_, cost, _)) in &turn_meta {
+    for ((sk, tid), (_, cost)) in &turn_meta {
         total_cost += *cost;
         if !tc_counts.contains_key(&(sk.clone(), tid.clone())) {
             let acc = cats.entry("no_tool_turn".to_string()).or_default();
@@ -188,7 +182,7 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
 
     for tc in calls {
         let key = (tc.sk.clone(), tc.tid.clone());
-        let (src, t_cost, _) = &turn_meta[&key];
+        let (src, t_cost) = &turn_meta[&key];
         let denom = tc_counts[&key].max(1) as f64;
         let share = *t_cost / denom;
         let acc = cats.entry(tc.category.clone()).or_default();
@@ -310,4 +304,205 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
         top_calls,
         top_waste_sessions,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burnlog_core::{ParseBatch, SessionRecord, TokenCounts, ToolCallRecord, TurnRecord};
+    use chrono::TimeZone;
+
+    fn ts(y: i32, m: u32, d: u32, h: u32) -> i64 {
+        chrono::Utc
+            .with_ymd_and_hms(y, m, d, h, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    #[test]
+    fn splits_multi_tool_turns_tracks_ci_waste_and_dedups() {
+        let mut store = IndexStore::open_in_memory().unwrap();
+        let make_sess = |dev: &str, id: &str, start: i64, end: i64, cost: f64| SessionRecord {
+            session_key: format!("{dev}:claude:{id}"),
+            device_id: dev.into(),
+            source: "claude".into(),
+            native_id: id.into(),
+            parent_session_key: None,
+            title_redacted: None,
+            cwd_primary: None,
+            org: None,
+            project: None,
+            repo: None,
+            started_at_ms: start,
+            ended_at_ms: end,
+            duration_active_ms: 0,
+            total_cost_usd: cost,
+            is_local_model: false,
+            raw_extra_json: None,
+            work_mode: None,
+            user_prompts: 0,
+        };
+        let make_turn =
+            |sk: &str, tid: &str, model: &str, ts_ms: i64, cost: f64, rk: Option<&str>| {
+                TurnRecord {
+                    session_key: sk.into(),
+                    turn_id: tid.into(),
+                    parent_turn_id: None,
+                    model: model.into(),
+                    timestamp_ms: ts_ms,
+                    cwd: None,
+                    tokens: TokenCounts::default(),
+                    cost_usd: cost,
+                    is_unpriced: false,
+                    duration_ms: None,
+                    is_sidechain: false,
+                    request_key: rk.map(str::to_string),
+                }
+            };
+        let make_tc =
+            |sk: &str, tid: &str, cid: &str, cat: &str, poll: bool, err: bool| ToolCallRecord {
+                session_key: sk.into(),
+                turn_id: tid.into(),
+                call_id: cid.into(),
+                tool_name: "Bash".into(),
+                category: cat.into(),
+                timestamp_ms: 0,
+                duration_ms: Some(2_000),
+                input_bytes: 0,
+                output_bytes: 1_000,
+                image_bytes: 0,
+                est_injected_tokens: 250,
+                is_error: err,
+                is_ci_poll: poll,
+                is_ci_log: false,
+                is_sleep_wait: false,
+                git_commit_sha: None,
+            };
+
+        store
+            .upsert_parse_batch(&ParseBatch {
+                sessions: vec![
+                    make_sess(
+                        "dev-a",
+                        "s1",
+                        ts(2026, 11, 10, 10),
+                        ts(2026, 11, 10, 12),
+                        1.0,
+                    ),
+                    make_sess(
+                        "dev-b",
+                        "s1",
+                        ts(2026, 11, 10, 10),
+                        ts(2026, 11, 10, 12),
+                        6.0,
+                    ),
+                    make_sess(
+                        "dev-b",
+                        "s2",
+                        ts(2026, 11, 10, 11),
+                        ts(2026, 11, 10, 12),
+                        4.0,
+                    ),
+                    make_sess("dev-b", "undated", 0, 0, 2.0),
+                ],
+                turns: vec![
+                    make_turn(
+                        "dev-a:claude:s1",
+                        "t1",
+                        "opus",
+                        ts(2026, 11, 10, 10),
+                        1.0,
+                        Some("r1"),
+                    ),
+                    make_turn(
+                        "dev-b:claude:s1",
+                        "t1",
+                        "opus",
+                        ts(2026, 11, 10, 10),
+                        4.0,
+                        Some("r1"),
+                    ),
+                    make_turn(
+                        "dev-b:claude:s1",
+                        "t2",
+                        "opus",
+                        ts(2026, 11, 10, 11),
+                        2.0,
+                        Some("r2"),
+                    ),
+                    make_turn(
+                        "dev-b:claude:s1",
+                        "t3",
+                        "haiku",
+                        ts(2026, 11, 10, 12),
+                        3.0,
+                        Some("r3"),
+                    ),
+                    make_turn(
+                        "dev-b:claude:s2",
+                        "t1",
+                        "opus",
+                        ts(2026, 11, 10, 11),
+                        4.0,
+                        Some("r1"),
+                    ),
+                    make_turn("dev-b:claude:undated", "t1", "opus", 0, 2.0, None),
+                ],
+                tool_calls: vec![
+                    // upsert_parse_batch normalizes turn_id to request_key when set.
+                    make_tc("dev-b:claude:s1", "r1", "c1", "ci_polling", true, false),
+                    make_tc("dev-b:claude:s1", "r1", "c2", "build_and_test", false, true),
+                    make_tc("dev-b:claude:s2", "r1", "c-dup", "ci_polling", true, false),
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let rep = query_tools(
+            &store,
+            &QueryFilter {
+                since: Some("2026-11-10".into()),
+                until: Some("2026-11-10".into()),
+                model: Some("opus".into()),
+                ..QueryFilter::default()
+            },
+        )
+        .unwrap();
+
+        // dev-b:s1:t1 (4.0 split 2.0/2.0) + dev-b:s1:t2 (2.0 no_tool_turn) = 6.0.
+        assert!((rep.total_cost_usd - 6.0).abs() < 1e-6);
+        assert!((rep.ci_waste_usd - 2.0).abs() < 1e-6);
+        assert!((rep.ci_plus_build_usd - 4.0).abs() < 1e-6);
+        let build = rep
+            .categories
+            .iter()
+            .find(|c| c.category == "build_and_test")
+            .unwrap();
+        assert_eq!(build.calls, 1);
+        assert_eq!(build.error_calls, 1);
+        let no_tool = rep
+            .categories
+            .iter()
+            .find(|c| c.category == "no_tool_turn")
+            .unwrap();
+        assert!((no_tool.cost_usd - 2.0).abs() < 1e-6);
+        assert_eq!(rep.top_waste_sessions.len(), 1);
+        assert_eq!(rep.top_waste_sessions[0].poll_calls, 1);
+        assert_eq!(rep.top_calls.len(), 2);
+
+        // include_undated adds dev-b:undated:t1 (2.0).
+        let with_undated = query_tools(
+            &store,
+            &QueryFilter {
+                since: Some("2026-11-10".into()),
+                until: Some("2026-11-10".into()),
+                model: Some("opus".into()),
+                include_undated: true,
+                ..QueryFilter::default()
+            },
+        )
+        .unwrap();
+        assert!((with_undated.total_cost_usd - 8.0).abs() < 1e-6);
+    }
 }

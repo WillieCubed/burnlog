@@ -1,12 +1,13 @@
 //! Active wall-clock hours, session-hours, concurrency factor, and cost per hour.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::Result;
 use burnlog_core::IndexStore;
 use serde::Serialize;
 
-use crate::rollups::QueryFilter;
+use crate::rollups::{QueryFilter, SqlTurnFilter};
+use crate::shared::filtered_deduped_sessions;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HoursReport {
@@ -26,51 +27,45 @@ pub fn query_hours(
     filter: &QueryFilter,
     gap_minutes: i64,
 ) -> Result<HoursReport> {
-    let (since_ms, until_ms) = filter.bounds_ms();
-    let has_bounds = since_ms.is_some() || until_ms.is_some();
-    let mut stmt = store.conn().prepare(
-        "SELECT s.session_key, s.source, s.device_id, t.timestamp_ms, t.cost_usd
+    let allowed_sessions: HashSet<String> = filtered_deduped_sessions(store, filter)?
+        .into_iter()
+        .map(|s| s.session_key)
+        .collect();
+    let tf = SqlTurnFilter::from_query(filter);
+    let sql = format!(
+        "SELECT s.session_key, s.source, t.timestamp_ms, t.cost_usd, t.request_key
          FROM turns t
          JOIN sessions s ON s.session_key = t.session_key
-         WHERE t.timestamp_ms > 0",
-    )?;
+         {}
+         ORDER BY t.timestamp_ms ASC, t.session_key ASC, t.turn_id ASC",
+        tf.where_clause(true)
+    );
+    let mut stmt = store.conn().prepare(&sql)?;
 
     let mut all_mins: Vec<i64> = Vec::new();
     let mut by_session: BTreeMap<String, (String, Vec<i64>)> = BTreeMap::new();
+    let mut seen_req_keys: HashSet<(String, String)> = HashSet::new();
     let mut total_cost = 0.0f64;
 
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map(tf.params(), |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?,
-            r.get::<_, f64>(4)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, f64>(3)?,
+            r.get::<_, Option<String>>(4)?,
         ))
     })?;
     for row in rows {
-        let (sk, src, dev, ts_ms, cost) = row?;
-        if let Some(d) = filter.device.as_deref()
-            && dev != d
-        {
+        let (sk, src, ts_ms, cost, request_key) = row?;
+        if !allowed_sessions.contains(&sk) {
             continue;
         }
-        if let Some(sf) = filter.source.as_deref()
-            && src != sf
+        if let Some(ref rk) = request_key
+            && !rk.is_empty()
+            && !seen_req_keys.insert((src.clone(), rk.clone()))
         {
             continue;
-        }
-        if has_bounds {
-            if let Some(lo) = since_ms
-                && ts_ms < lo
-            {
-                continue;
-            }
-            if let Some(hi) = until_ms
-                && ts_ms > hi
-            {
-                continue;
-            }
         }
         let min_bucket = ts_ms / 60_000;
         all_mins.push(min_bucket);
@@ -147,5 +142,86 @@ mod tests {
         let mut mins = vec![10, 12, 12, 20, 100, 105];
         // 10..20 = 1 + 2 + 8 = 11; gap to 100 (>15) = +1; 100..105 = +5 => 17
         assert_eq!(bridged_minutes(&mut mins, 15), 17);
+    }
+
+    #[test]
+    fn query_hours_filters_model_and_dedups_sessions_and_requests() {
+        use burnlog_core::{ParseBatch, SessionRecord, TokenCounts, TurnRecord};
+
+        let base = 1_760_000_040_000i64;
+        let make_sess = |dev: &str, id: &str, cost: f64| SessionRecord {
+            session_key: format!("{dev}:claude:{id}"),
+            device_id: dev.into(),
+            source: "claude".into(),
+            native_id: id.into(),
+            parent_session_key: None,
+            title_redacted: None,
+            cwd_primary: None,
+            org: None,
+            project: None,
+            repo: None,
+            started_at_ms: base,
+            ended_at_ms: base + 120_000,
+            duration_active_ms: 0,
+            total_cost_usd: cost,
+            is_local_model: false,
+            raw_extra_json: None,
+            work_mode: None,
+            user_prompts: 0,
+        };
+        let make_turn =
+            |sk: &str, tid: &str, model: &str, ts_ms: i64, cost: f64, rk: Option<&str>| {
+                TurnRecord {
+                    session_key: sk.into(),
+                    turn_id: tid.into(),
+                    parent_turn_id: None,
+                    model: model.into(),
+                    timestamp_ms: ts_ms,
+                    cwd: None,
+                    tokens: TokenCounts::default(),
+                    cost_usd: cost,
+                    is_unpriced: false,
+                    duration_ms: None,
+                    is_sidechain: false,
+                    request_key: rk.map(str::to_string),
+                }
+            };
+
+        let mut store = IndexStore::open_in_memory().unwrap();
+        store
+            .upsert_parse_batch(&ParseBatch {
+                sessions: vec![
+                    make_sess("dev-a", "s1", 1.0),
+                    make_sess("dev-b", "s1", 4.0),
+                    make_sess("dev-b", "s2", 2.0),
+                ],
+                turns: vec![
+                    make_turn("dev-a:claude:s1", "t1", "opus", base, 1.0, Some("r1")),
+                    make_turn("dev-b:claude:s1", "t1", "opus", base, 3.0, Some("r1")),
+                    make_turn("dev-b:claude:s1", "t2", "haiku", base + 60_000, 1.0, None),
+                    make_turn(
+                        "dev-b:claude:s2",
+                        "t1",
+                        "opus",
+                        base + 120_000,
+                        3.0,
+                        Some("r1"),
+                    ),
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let rep = query_hours(
+            &store,
+            &QueryFilter {
+                model: Some("opus".into()),
+                ..QueryFilter::default()
+            },
+            15,
+        )
+        .unwrap();
+        assert!((rep.total_cost_usd - 3.0).abs() < 1e-9);
+        assert!((rep.wall_clock_hours - 1.0 / 60.0).abs() < 1e-9);
     }
 }

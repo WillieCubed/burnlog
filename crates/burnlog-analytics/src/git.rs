@@ -3,9 +3,31 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 use burnlog_core::GitOutcome;
 use chrono::DateTime;
+
+type ScanCacheKey = (String, String, i64, i64);
+
+const MAX_SCAN_CACHE_ENTRIES: usize = 256;
+
+fn git_scan_cache() -> &'static Mutex<HashMap<ScanCacheKey, Vec<GitOutcome>>> {
+    static CACHE: OnceLock<Mutex<HashMap<ScanCacheKey, Vec<GitOutcome>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn git_head_sha(repo_root: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["-C", repo_root, "rev-parse", "HEAD"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if sha.is_empty() { None } else { Some(sha) }
+}
 
 pub(crate) fn canonical_git_common_dir(repo_path: &Path) -> Option<String> {
     let abs_out = Command::new("git")
@@ -51,7 +73,18 @@ pub(crate) fn canonical_git_common_dir(repo_path: &Path) -> Option<String> {
 }
 
 /// Parse `git log --numstat` commits falling inside `[since_ms, until_ms]` (+24h buffer).
+///
+/// Results are cached in-memory by `(repo_root, head_sha, since_ms, until_ms)` so repeated
+/// queries avoid re-scanning unchanged repositories.
 pub fn scan_git_log(repo_root: &str, since_ms: i64, until_ms: i64) -> Vec<GitOutcome> {
+    let head_sha = git_head_sha(repo_root);
+    if let Some(ref sha) = head_sha
+        && let Ok(cache) = git_scan_cache().lock()
+        && let Some(hit) = cache.get(&(repo_root.to_string(), sha.clone(), since_ms, until_ms))
+    {
+        return hit.clone();
+    }
+
     let mut cmd = Command::new("git");
     cmd.args([
         "-C",
@@ -74,7 +107,48 @@ pub fn scan_git_log(repo_root: &str, since_ms: i64, until_ms: i64) -> Vec<GitOut
     if !out.status.success() {
         return Vec::new();
     }
-    parse_git_numstat(repo_root, &String::from_utf8_lossy(&out.stdout))
+    let outcomes = parse_git_numstat(repo_root, &String::from_utf8_lossy(&out.stdout));
+    if let Some(sha) = head_sha
+        && let Ok(mut cache) = git_scan_cache().lock()
+    {
+        if cache.len() >= MAX_SCAN_CACHE_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(
+            (repo_root.to_string(), sha, since_ms, until_ms),
+            outcomes.clone(),
+        );
+    }
+    outcomes
+}
+
+/// Scan multiple `(repo_root, since_ms, until_ms)` ranges in parallel using at most 6 workers.
+pub(crate) fn scan_git_logs_parallel(
+    jobs: &[(String, i64, i64)],
+) -> HashMap<(String, i64, i64), Vec<GitOutcome>> {
+    if jobs.is_empty() {
+        return HashMap::new();
+    }
+    let queue = Mutex::new(jobs.to_vec());
+    let results = Mutex::new(HashMap::new());
+    let workers = jobs.len().min(6);
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let next = queue.lock().ok().and_then(|mut q| q.pop());
+                    let Some((root, since_ms, until_ms)) = next else {
+                        break;
+                    };
+                    let outcomes = scan_git_log(&root, since_ms, until_ms);
+                    if let Ok(mut map) = results.lock() {
+                        map.insert((root, since_ms, until_ms), outcomes);
+                    }
+                }
+            });
+        }
+    });
+    results.into_inner().unwrap_or_default()
 }
 
 /// Extract a GitHub PR number from standard merge or squash commit subjects.
@@ -278,5 +352,58 @@ mod tests {
             None
         );
         assert_eq!(parse_pr_number_from_subject("Merge pull request #0"), None);
+    }
+
+    #[test]
+    fn caches_scan_by_head_sha_and_refreshes_on_new_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        assert!(
+            Command::new("git")
+                .args(["-C", &root, "init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        Command::new("git")
+            .args(["-C", &root, "config", "user.name", "Test"])
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", &root, "config", "user.email", "test@example.com"])
+            .status()
+            .unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        Command::new("git")
+            .args(["-C", &root, "add", "a.txt"])
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", &root, "commit", "-q", "-m", "first"])
+            .status()
+            .unwrap();
+
+        let first = scan_git_log(&root, 0, 0);
+        assert_eq!(first.len(), 1);
+        let head1 = git_head_sha(&root).unwrap();
+        assert!(
+            git_scan_cache()
+                .lock()
+                .unwrap()
+                .contains_key(&(root.clone(), head1, 0, 0))
+        );
+
+        std::fs::write(dir.path().join("b.txt"), "two\n").unwrap();
+        Command::new("git")
+            .args(["-C", &root, "add", "b.txt"])
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", &root, "commit", "-q", "-m", "second"])
+            .status()
+            .unwrap();
+
+        let parallel = scan_git_logs_parallel(&[(root.clone(), 0, 0)]);
+        assert_eq!(parallel[&(root, 0, 0)].len(), 2);
     }
 }

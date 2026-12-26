@@ -1,6 +1,6 @@
 //! Core SQLite analytical queries: rollups, billing blocks, and ultra-fast statusline.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use anyhow::Result;
 use burnlog_core::{IndexStore, TokenCounts};
@@ -9,6 +9,138 @@ use chrono::{DateTime, Datelike};
 use serde::Serialize;
 
 pub use crate::filter::QueryFilter;
+use crate::shared::filtered_deduped_sessions;
+
+/// Escape `\`, `%`, and `_` and wrap in `%...%` for case-insensitive SQL `LIKE ... ESCAPE '\'`.
+pub(crate) fn sql_like_contains_pattern(needle: &str) -> String {
+    let mut out = String::with_capacity(needle.len() + 2);
+    out.push('%');
+    for ch in needle.to_ascii_lowercase().chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('%');
+    out
+}
+
+/// Normalized `QueryFilter` predicates pushed directly into SQLite `WHERE` clauses.
+pub(crate) struct SqlTurnFilter {
+    pub(crate) since_ms: Option<i64>,
+    pub(crate) until_ms: Option<i64>,
+    pub(crate) device: Option<String>,
+    pub(crate) source: Option<String>,
+    pub(crate) model_like: Option<String>,
+    pub(crate) include_undated: bool,
+}
+
+impl SqlTurnFilter {
+    pub(crate) fn from_query(filter: &QueryFilter) -> Self {
+        let (since_ms, until_ms) = filter.bounds_ms();
+        let model_like = filter
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(sql_like_contains_pattern);
+        Self {
+            since_ms,
+            until_ms,
+            device: filter.device.clone(),
+            source: filter.source.clone(),
+            model_like,
+            include_undated: filter.include_undated,
+        }
+    }
+
+    pub(crate) fn has_bounds(&self) -> bool {
+        self.since_ms.is_some() || self.until_ms.is_some()
+    }
+
+    /// SQL `WHERE` predicate for `turns t JOIN sessions s ON s.session_key = t.session_key`.
+    pub(crate) fn where_clause(&self, require_dated: bool) -> &'static str {
+        if require_dated || (self.has_bounds() && !self.include_undated) {
+            "WHERE t.timestamp_ms > 0
+               AND (?1 IS NULL OR s.device_id = ?1)
+               AND (?2 IS NULL OR s.source = ?2)
+               AND (?3 IS NULL OR LOWER(t.model) LIKE ?3 ESCAPE '\\')
+               AND (?4 IS NULL OR t.timestamp_ms >= ?4)
+               AND (?5 IS NULL OR t.timestamp_ms <= ?5)"
+        } else if self.has_bounds() {
+            "WHERE (?1 IS NULL OR s.device_id = ?1)
+               AND (?2 IS NULL OR s.source = ?2)
+               AND (?3 IS NULL OR LOWER(t.model) LIKE ?3 ESCAPE '\\')
+               AND (t.timestamp_ms <= 0
+                    OR ((?4 IS NULL OR t.timestamp_ms >= ?4)
+                        AND (?5 IS NULL OR t.timestamp_ms <= ?5)))"
+        } else {
+            "WHERE (?1 IS NULL OR s.device_id = ?1)
+               AND (?2 IS NULL OR s.source = ?2)
+               AND (?3 IS NULL OR LOWER(t.model) LIKE ?3 ESCAPE '\\')
+               AND (?4 IS NULL OR t.timestamp_ms >= ?4)
+               AND (?5 IS NULL OR t.timestamp_ms <= ?5)"
+        }
+    }
+
+    pub(crate) fn params(&self) -> [&dyn rusqlite::ToSql; 5] {
+        [
+            &self.device,
+            &self.source,
+            &self.model_like,
+            &self.since_ms,
+            &self.until_ms,
+        ]
+    }
+}
+
+/// When `filter.model` is set, return summed cost per session from matching, deduplicated turns.
+pub(crate) fn filtered_session_costs_by_model(
+    store: &IndexStore,
+    filter: &QueryFilter,
+    allowed_sessions: &HashSet<String>,
+) -> Result<Option<std::collections::HashMap<String, f64>>> {
+    let tf = SqlTurnFilter::from_query(filter);
+    if tf.model_like.is_none() {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT t.session_key, s.source, t.cost_usd, t.request_key
+         FROM turns t
+         JOIN sessions s ON s.session_key = t.session_key
+         {}
+         ORDER BY t.timestamp_ms ASC, t.session_key ASC, t.turn_id ASC",
+        tf.where_clause(false)
+    );
+    let mut stmt = store.conn().prepare(&sql)?;
+    let mut seen_req_keys: HashSet<(String, String)> = HashSet::new();
+    let mut costs: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    let rows = stmt.query_map(tf.params(), |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, f64>(2)?,
+            r.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (sk, src, cost, req_key) = row?;
+        if !allowed_sessions.contains(&sk) {
+            continue;
+        }
+        if let Some(ref rk) = req_key
+            && !rk.is_empty()
+            && !seen_req_keys.insert((src, rk.clone()))
+        {
+            continue;
+        }
+        *costs.entry(sk).or_default() += cost;
+    }
+    Ok(Some(costs))
+}
 
 /// Aggregated spend and token row for `daily`, `weekly`, `monthly`, or `session`.
 #[derive(Debug, Clone, Serialize)]
@@ -98,97 +230,57 @@ pub fn query_rollup(
     pricing: Option<&PricingResolver>,
     plan_name: Option<&str>,
 ) -> Result<RollupReport> {
-    let (since_ms, until_ms) = filter.bounds_ms();
-    let has_bounds = since_ms.is_some() || until_ms.is_some();
-
-    let mut stmt = store.conn().prepare(
-        "SELECT s.session_key, s.source, s.native_id, s.device_id,
+    let deduped = filtered_deduped_sessions(store, filter)?;
+    let allowed_sessions: HashSet<String> = deduped.into_iter().map(|s| s.session_key).collect();
+    let tf = SqlTurnFilter::from_query(filter);
+    let sql = format!(
+        "SELECT s.session_key, s.source, s.native_id,
                 t.model, t.timestamp_ms,
                 t.input_tokens, t.output_tokens, t.cache_read_tokens,
                 t.cache_write_5m_tokens, t.cache_write_1h_tokens, t.reasoning_tokens,
                 t.cost_usd, t.is_unpriced, t.request_key
          FROM turns t
-         JOIN sessions s ON s.session_key = t.session_key",
-    )?;
+         JOIN sessions s ON s.session_key = t.session_key
+         {}
+         ORDER BY t.timestamp_ms ASC, t.session_key ASC, t.turn_id ASC",
+        tf.where_clause(false)
+    );
+    let mut stmt = store.conn().prepare(&sql)?;
 
     let mut buckets: BTreeMap<String, Acc> = BTreeMap::new();
     let mut by_source: BTreeMap<String, (BTreeSet<String>, SourceSummary)> = BTreeMap::new();
     let mut all_sessions = BTreeSet::new();
-    let mut seen_req_keys: std::collections::HashSet<(String, String)> =
-        std::collections::HashSet::new();
+    let mut seen_req_keys: HashSet<(String, String)> = HashSet::new();
     let mut total_turns = 0usize;
     let mut total_tokens = 0u64;
     let mut total_cost = 0.0f64;
 
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map(tf.params(), |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
-            r.get::<_, String>(4)?,
-            r.get::<_, i64>(5)?,
+            r.get::<_, i64>(4)?,
             TokenCounts {
-                input: r.get::<_, i64>(6)?.max(0) as u64,
-                output: r.get::<_, i64>(7)?.max(0) as u64,
-                cache_read: r.get::<_, i64>(8)?.max(0) as u64,
-                cache_write_5m: r.get::<_, i64>(9)?.max(0) as u64,
-                cache_write_1h: r.get::<_, i64>(10)?.max(0) as u64,
-                reasoning: r.get::<_, i64>(11)?.max(0) as u64,
+                input: r.get::<_, i64>(5)?.max(0) as u64,
+                output: r.get::<_, i64>(6)?.max(0) as u64,
+                cache_read: r.get::<_, i64>(7)?.max(0) as u64,
+                cache_write_5m: r.get::<_, i64>(8)?.max(0) as u64,
+                cache_write_1h: r.get::<_, i64>(9)?.max(0) as u64,
+                reasoning: r.get::<_, i64>(10)?.max(0) as u64,
             },
-            r.get::<_, f64>(12)?,
-            r.get::<_, i32>(13)? != 0,
-            r.get::<_, Option<String>>(14)?,
+            r.get::<_, f64>(11)?,
+            r.get::<_, i32>(12)? != 0,
+            r.get::<_, Option<String>>(13)?,
         ))
     })?;
 
     for row in rows {
-        let (
-            _sk,
-            source,
-            native_id,
-            device_id,
-            model,
-            ts_ms,
-            tokens,
-            cost_usd,
-            is_unpriced,
-            request_key,
-        ) = row?;
-        if let Some(dev) = filter.device.as_deref()
-            && device_id != dev
-        {
+        let (sk, source, native_id, model, ts_ms, tokens, cost_usd, is_unpriced, request_key) =
+            row?;
+        if !allowed_sessions.contains(&sk) {
             continue;
-        }
-        if let Some(src) = filter.source.as_deref()
-            && source != src
-        {
-            continue;
-        }
-        if let Some(mf) = filter.model.as_deref()
-            && !model
-                .to_ascii_lowercase()
-                .contains(&mf.to_ascii_lowercase())
-        {
-            continue;
-        }
-        if has_bounds {
-            if ts_ms <= 0 {
-                if !filter.include_undated {
-                    continue;
-                }
-            } else {
-                if let Some(lo) = since_ms
-                    && ts_ms < lo
-                {
-                    continue;
-                }
-                if let Some(hi) = until_ms
-                    && ts_ms > hi
-                {
-                    continue;
-                }
-            }
         }
         // Deduplicate forked/resumed transcripts sharing the same provider request_key.
         if let Some(ref rk) = request_key
@@ -312,18 +404,23 @@ pub fn query_blocks(
     now_ms: i64,
 ) -> Result<Vec<BillingBlock>> {
     const BLOCK_MS: i64 = 5 * 3600 * 1000;
-    let (since_ms, until_ms) = filter.bounds_ms();
-    let mut stmt = store.conn().prepare(
-        "SELECT s.device_id, s.source, t.model, t.timestamp_ms,
+    let deduped = filtered_deduped_sessions(store, filter)?;
+    let allowed_sessions: HashSet<String> = deduped.into_iter().map(|s| s.session_key).collect();
+    let tf = SqlTurnFilter::from_query(filter);
+    let sql = format!(
+        "SELECT s.session_key, s.source, t.model, t.timestamp_ms,
                 t.input_tokens + t.output_tokens + t.cache_read_tokens + t.cache_write_5m_tokens + t.cache_write_1h_tokens + t.reasoning_tokens,
-                t.cost_usd
+                t.cost_usd, t.request_key
          FROM turns t
          JOIN sessions s ON s.session_key = t.session_key
-         WHERE t.timestamp_ms > 0
-         ORDER BY t.timestamp_ms ASC",
-    )?;
+         {}
+         ORDER BY t.timestamp_ms ASC, t.session_key ASC, t.turn_id ASC",
+        tf.where_clause(true)
+    );
+    let mut stmt = store.conn().prepare(&sql)?;
     let mut blocks: BTreeMap<i64, (usize, u64, f64, BTreeSet<String>)> = BTreeMap::new();
-    let rows = stmt.query_map([], |r| {
+    let mut seen_req_keys: HashSet<(String, String)> = HashSet::new();
+    let rows = stmt.query_map(tf.params(), |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
@@ -331,27 +428,17 @@ pub fn query_blocks(
             r.get::<_, i64>(3)?,
             r.get::<_, i64>(4)?.max(0) as u64,
             r.get::<_, f64>(5)?,
+            r.get::<_, Option<String>>(6)?,
         ))
     })?;
     for row in rows {
-        let (dev, src, model, ts, toks, cost) = row?;
-        if let Some(d) = filter.device.as_deref()
-            && dev != d
-        {
+        let (sk, src, model, ts, toks, cost, request_key) = row?;
+        if !allowed_sessions.contains(&sk) {
             continue;
         }
-        if let Some(s) = filter.source.as_deref()
-            && src != s
-        {
-            continue;
-        }
-        if let Some(lo) = since_ms
-            && ts < lo
-        {
-            continue;
-        }
-        if let Some(hi) = until_ms
-            && ts > hi
+        if let Some(ref rk) = request_key
+            && !rk.is_empty()
+            && !seen_req_keys.insert((src, rk.clone()))
         {
             continue;
         }
@@ -396,28 +483,58 @@ pub fn query_statusline(store: &IndexStore, now_ms: i64) -> Result<StatuslineSna
     let day_start = (now_ms / DAY_MS) * DAY_MS;
     let block_start = (now_ms / BLOCK_MS) * BLOCK_MS;
 
-    let today_usd: f64 = store.conn().query_row(
-        "SELECT COALESCE(SUM(cost_usd), 0.0) FROM turns WHERE timestamp_ms >= ?1",
-        [day_start],
-        |r| r.get(0),
+    let deduped = filtered_deduped_sessions(store, &QueryFilter::default())?;
+    let total_sessions = deduped.len();
+    let total_usd: f64 = deduped.iter().map(|s| s.total_cost_usd).sum();
+    let allowed_sessions: HashSet<String> = deduped.into_iter().map(|s| s.session_key).collect();
+
+    let min_ts = day_start.min(block_start);
+    let mut stmt = store.conn().prepare(
+        "SELECT t.session_key, s.source, t.timestamp_ms, t.cost_usd, t.request_key
+         FROM turns t
+         JOIN sessions s ON s.session_key = t.session_key
+         WHERE t.timestamp_ms >= ?1
+         ORDER BY t.timestamp_ms ASC, t.session_key ASC, t.turn_id ASC",
     )?;
-    let (active_block_usd, active_block_turns): (f64, i64) = store.conn().query_row(
-        "SELECT COALESCE(SUM(cost_usd), 0.0), COUNT(*) FROM turns WHERE timestamp_ms >= ?1 AND timestamp_ms < ?2",
-        [block_start, block_start + BLOCK_MS],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let (total_sessions, total_usd): (i64, f64) = store.conn().query_row(
-        "SELECT COUNT(*), COALESCE(SUM(total_cost_usd), 0.0) FROM sessions",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let mut seen_req_keys: HashSet<(String, String)> = HashSet::new();
+    let mut today_usd = 0.0f64;
+    let mut active_block_usd = 0.0f64;
+    let mut active_block_turns = 0usize;
+    let rows = stmt.query_map([min_ts], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, f64>(3)?,
+            r.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    for row in rows {
+        let (sk, src, ts_ms, cost, request_key) = row?;
+        if !allowed_sessions.contains(&sk) {
+            continue;
+        }
+        if let Some(ref rk) = request_key
+            && !rk.is_empty()
+            && !seen_req_keys.insert((src, rk.clone()))
+        {
+            continue;
+        }
+        if ts_ms >= day_start {
+            today_usd += cost;
+        }
+        if ts_ms >= block_start && ts_ms < block_start + BLOCK_MS {
+            active_block_usd += cost;
+            active_block_turns += 1;
+        }
+    }
     let elapsed_hr = ((now_ms - block_start).max(60_000) as f64) / 3_600_000.0;
     Ok(StatuslineSnapshot {
         today_usd,
         active_block_usd,
         burn_rate_usd_per_hr: active_block_usd / elapsed_hr,
-        active_block_turns: active_block_turns.max(0) as usize,
-        total_sessions: total_sessions.max(0) as usize,
+        active_block_turns,
+        total_sessions,
         total_usd,
     })
 }
@@ -514,5 +631,133 @@ mod tests {
         let rep = query_rollup(&store, "daily", &QueryFilter::default(), None, None).unwrap();
         assert_eq!(rep.total_sessions, 1);
         assert!((rep.total_cost_usd - 2.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dedups_blocks_statusline_and_escapes_model_like_wildcards() {
+        let mut store = IndexStore::open_in_memory().unwrap();
+        // Choose now at 01:00 UTC so 5h block_start (00:00? no, 1760000000000 -> verify order)
+        let day_ms = 24 * 3600 * 1000i64;
+        let base_day = 20_402 * day_ms; // exact UTC midnight; 01:00 UTC falls in previous day's 5h block
+        let now_ms = base_day + 3600 * 1000; // 01:00 UTC; 5h block starts before midnight!
+        let block_start = (now_ms / (5 * 3600 * 1000)) * (5 * 3600 * 1000);
+        assert!(block_start < base_day);
+
+        let make_sess = |dev: &str, id: &str, cost: f64| SessionRecord {
+            session_key: format!("{dev}:claude:{id}"),
+            device_id: dev.into(),
+            source: "claude".into(),
+            native_id: id.into(),
+            parent_session_key: None,
+            title_redacted: None,
+            cwd_primary: None,
+            org: None,
+            project: None,
+            repo: None,
+            started_at_ms: block_start + 1000,
+            ended_at_ms: base_day + 2000,
+            duration_active_ms: 0,
+            total_cost_usd: cost,
+            is_local_model: false,
+            raw_extra_json: None,
+            work_mode: None,
+            user_prompts: 0,
+        };
+        let make_turn =
+            |sk: &str, tid: &str, model: &str, ts_ms: i64, cost: f64, rk: Option<&str>| {
+                TurnRecord {
+                    session_key: sk.into(),
+                    turn_id: tid.into(),
+                    parent_turn_id: None,
+                    model: model.into(),
+                    timestamp_ms: ts_ms,
+                    cwd: None,
+                    tokens: TokenCounts {
+                        input: 100,
+                        output: 50,
+                        ..Default::default()
+                    },
+                    cost_usd: cost,
+                    is_unpriced: false,
+                    duration_ms: None,
+                    is_sidechain: false,
+                    request_key: rk.map(str::to_string),
+                }
+            };
+        store
+            .upsert_parse_batch(&ParseBatch {
+                sessions: vec![
+                    make_sess("dev-a", "s1", 1.0),
+                    make_sess("dev-b", "s1", 5.0),
+                    make_sess("dev-b", "s2", 3.0),
+                ],
+                turns: vec![
+                    make_turn(
+                        "dev-a:claude:s1",
+                        "t1",
+                        "model_a",
+                        block_start + 1000,
+                        1.0,
+                        Some("r1"),
+                    ),
+                    make_turn(
+                        "dev-b:claude:s1",
+                        "t1",
+                        "model_a",
+                        block_start + 1000,
+                        2.0,
+                        Some("r1"),
+                    ),
+                    make_turn(
+                        "dev-b:claude:s1",
+                        "t2",
+                        "modelxa",
+                        base_day + 1000,
+                        3.0,
+                        Some("r2"),
+                    ),
+                    make_turn(
+                        "dev-b:claude:s2",
+                        "t1",
+                        "model_a",
+                        base_day + 2000,
+                        2.0,
+                        Some("r1"),
+                    ),
+                    make_turn(
+                        "dev-b:claude:s2",
+                        "t2",
+                        "model_a",
+                        base_day + 2000,
+                        1.0,
+                        Some("r3"),
+                    ),
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let sl = query_statusline(&store, now_ms).unwrap();
+        assert_eq!(sl.total_sessions, 2);
+        assert!((sl.total_usd - 8.0).abs() < 1e-9);
+        // Active block holds dev-b:s1:t1 (2.0) + t2 (3.0) + dev-b:s2:t2 (1.0); dup r1 dropped.
+        assert!((sl.active_block_usd - 6.0).abs() < 1e-9);
+        assert_eq!(sl.active_block_turns, 3);
+        // Today only includes base_day+ turns: t2 (3.0) + s2:t2 (1.0).
+        assert!((sl.today_usd - 4.0).abs() < 1e-9);
+
+        // Literal underscore must not match 'x' in "modelxa".
+        let blocks = query_blocks(
+            &store,
+            &QueryFilter {
+                model: Some("model_a".into()),
+                ..QueryFilter::default()
+            },
+            now_ms,
+        )
+        .unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].turns, 2);
+        assert!((blocks[0].cost_usd - 3.0).abs() < 1e-9);
     }
 }
