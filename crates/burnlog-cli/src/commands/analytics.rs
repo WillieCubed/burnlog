@@ -1,0 +1,542 @@
+use std::path::PathBuf;
+
+use anyhow::Result;
+use burnlog_analytics::{
+    query_audit, query_bloat, query_blocks, query_hours, query_report, query_roi, query_rollup,
+    query_statusline, query_tools, query_top,
+};
+use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, now_ms};
+use burnlog_pricing::PricingResolver;
+use comfy_table::{ContentArrangement, Table, presets::UTF8_BORDERS_ONLY};
+
+use crate::cli::{FilterArgs, OutputFormat};
+use crate::commands::{load_resolver, open_and_maybe_refresh};
+use crate::format::fmt_tokens;
+
+pub(crate) fn run_statusline(cfg: &BurnlogConfig, format: OutputFormat) -> Result<()> {
+    let store = match IndexStore::open_readonly(&cfg.index_path) {
+        Ok(s) => s,
+        Err(_) => {
+            println!("burnlog: no index");
+            return Ok(());
+        }
+    };
+    let snap = query_statusline(&store, now_ms())?;
+    match format {
+        OutputFormat::Json => println!("{}", serde_json::to_string(&snap)?),
+        OutputFormat::Csv => println!(
+            "today_usd,active_block_usd,burn_rate_usd_per_hr,active_block_turns,total_sessions,total_usd\n{:.4},{:.4},{:.4},{},{},{:.4}",
+            snap.today_usd,
+            snap.active_block_usd,
+            snap.burn_rate_usd_per_hr,
+            snap.active_block_turns,
+            snap.total_sessions,
+            snap.total_usd
+        ),
+        OutputFormat::Table => println!(
+            "today ${:.2} | 5h ${:.2} (${:.2}/hr, {} turns) | total ${:.2}",
+            snap.today_usd,
+            snap.active_block_usd,
+            snap.burn_rate_usd_per_hr,
+            snap.active_block_turns,
+            snap.total_usd
+        ),
+    }
+    Ok(())
+}
+
+pub(crate) fn run_rollup(cfg: &BurnlogConfig, gran: &str, args: &FilterArgs) -> Result<()> {
+    let pricing = PricingResolver::load_default()?;
+    let store = open_and_maybe_refresh(cfg, &pricing, !args.no_refresh)?;
+    let report = query_rollup(
+        &store,
+        gran,
+        &args.to_filter(),
+        Some(&pricing),
+        args.plan.as_deref(),
+    )?;
+    match args.format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+        OutputFormat::Csv => {
+            println!(
+                "key,sessions,turns,input,output,cache_read,cache_write_5m,cache_write_1h,reasoning,total_tokens,cost_usd"
+            );
+            for r in &report.rows {
+                println!(
+                    "{},{},{},{},{},{},{},{},{},{},{:.6}",
+                    r.key,
+                    r.sessions,
+                    r.turns,
+                    r.tokens.input,
+                    r.tokens.output,
+                    r.tokens.cache_read,
+                    r.tokens.cache_write_5m,
+                    r.tokens.cache_write_1h,
+                    r.tokens.reasoning,
+                    r.total_tokens,
+                    r.cost_usd
+                );
+            }
+        }
+        OutputFormat::Table => {
+            let mut table = Table::new();
+            table.load_preset(UTF8_BORDERS_ONLY);
+            table.set_content_arrangement(ContentArrangement::Dynamic);
+            table.set_header(vec![
+                "Key", "Sessions", "Turns", "Tokens", "Cost", "Sources",
+            ]);
+            let limit = if gran == "session" { 30 } else { 60 };
+            for r in report.rows.iter().take(limit) {
+                table.add_row(vec![
+                    r.key.clone(),
+                    r.sessions.to_string(),
+                    r.turns.to_string(),
+                    fmt_tokens(r.total_tokens),
+                    format!("${:.2}", r.cost_usd),
+                    r.sources.join(","),
+                ]);
+            }
+            println!("{table}");
+            println!(
+                "Total: {} sessions | {} turns | {} tokens | ${:.2}",
+                report.total_sessions,
+                report.total_turns,
+                fmt_tokens(report.total_tokens),
+                report.total_cost_usd
+            );
+            for (src, s) in &report.by_source {
+                println!(
+                    "  {src:<12} {:>5} sessions  {:>8} turns  {:>9} tok  ${:>10.2}",
+                    s.sessions,
+                    s.turns,
+                    fmt_tokens(s.tokens),
+                    s.cost_usd
+                );
+            }
+            if let Some(p) = &report.plan_utilization {
+                println!(
+                    "Plan {} (${:.2}/mo): {:.1}% utilized (${:.2} API eq, ${:.4}/1M tok)",
+                    p.name,
+                    p.monthly_usd,
+                    p.utilization_pct,
+                    p.api_equivalent_usd,
+                    p.effective_usd_per_m_tokens
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn run_blocks(cfg: &BurnlogConfig, args: &FilterArgs) -> Result<()> {
+    let pricing = PricingResolver::load_default()?;
+    let store = open_and_maybe_refresh(cfg, &pricing, !args.no_refresh)?;
+    let blocks = query_blocks(&store, &args.to_filter(), now_ms())?;
+    match args.format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&blocks)?),
+        OutputFormat::Csv => {
+            println!(
+                "block_start,block_end,active,turns,tokens,cost_usd,burn_rate_hr,projected_usd"
+            );
+            for b in &blocks {
+                println!(
+                    "{},{},{},{},{},{:.4},{:.4},{:.4}",
+                    b.block_start_iso,
+                    b.block_end_iso,
+                    b.is_active,
+                    b.turns,
+                    b.tokens,
+                    b.cost_usd,
+                    b.burn_rate_usd_per_hour,
+                    b.projected_usd
+                );
+            }
+        }
+        OutputFormat::Table => {
+            let mut table = Table::new();
+            table.load_preset(UTF8_BORDERS_ONLY);
+            table.set_content_arrangement(ContentArrangement::Dynamic);
+            table.set_header(vec![
+                "Start (UTC)",
+                "Active",
+                "Turns",
+                "Tokens",
+                "Cost",
+                "$/hr",
+                "Projected",
+            ]);
+            for b in blocks.iter().take(25) {
+                table.add_row(vec![
+                    b.block_start_iso.clone(),
+                    if b.is_active { "yes" } else { "" }.to_string(),
+                    b.turns.to_string(),
+                    fmt_tokens(b.tokens),
+                    format!("${:.2}", b.cost_usd),
+                    format!("${:.2}", b.burn_rate_usd_per_hour),
+                    format!("${:.2}", b.projected_usd),
+                ]);
+            }
+            println!("{table}");
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn run_report(
+    cfg: &BurnlogConfig,
+    level: &str,
+    manifest: Option<&PathBuf>,
+    filter: &FilterArgs,
+) -> Result<()> {
+    let pricing = PricingResolver::load_default()?;
+    let store = open_and_maybe_refresh(cfg, &pricing, !filter.no_refresh)?;
+    let resolver = load_resolver(manifest);
+    let rep = query_report(&store, &resolver, level, &filter.to_filter())?;
+    match filter.format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
+        OutputFormat::Csv => {
+            println!("key,label,sessions,turns,tokens,cost_usd,share_pct");
+            for r in &rep.rows {
+                println!(
+                    "{},{},{},{},{},{:.6},{:.2}",
+                    r.key, r.label, r.sessions, r.turns, r.tokens, r.cost_usd, r.share_pct
+                );
+            }
+        }
+        OutputFormat::Table => {
+            let mut table = Table::new();
+            table.load_preset(UTF8_BORDERS_ONLY);
+            table.set_content_arrangement(ContentArrangement::Dynamic);
+            table.set_header(vec!["Key", "Sessions", "Turns", "Tokens", "Cost", "Share"]);
+            for r in &rep.rows {
+                table.add_row(vec![
+                    r.label.clone(),
+                    r.sessions.to_string(),
+                    r.turns.to_string(),
+                    fmt_tokens(r.tokens),
+                    format!("${:.2}", r.cost_usd),
+                    format!("{:.1}%", r.share_pct),
+                ]);
+            }
+            println!("{table}");
+            println!(
+                "Total: ${:.2} | {} sessions | {} dupes dropped | delta={:.4}",
+                rep.total_cost_usd,
+                rep.total_sessions,
+                rep.duplicate_sessions_dropped,
+                rep.reconciliation_delta_usd
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn run_top(
+    cfg: &BurnlogConfig,
+    limit: usize,
+    manifest: Option<&PathBuf>,
+    filter: &FilterArgs,
+) -> Result<()> {
+    let pricing = PricingResolver::load_default()?;
+    let store = open_and_maybe_refresh(cfg, &pricing, !filter.no_refresh)?;
+    let resolver = load_resolver(manifest);
+    let rows = query_top(&store, &resolver, &filter.to_filter(), limit)?;
+    match filter.format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rows)?),
+        OutputFormat::Csv => {
+            println!("session_key,source,device,org,product,repo,cost_usd,active_sec");
+            for r in &rows {
+                println!(
+                    "{},{},{},{},{},{},{:.4},{}",
+                    r.session_key,
+                    r.source,
+                    r.device_id,
+                    r.org,
+                    r.product,
+                    r.repo,
+                    r.cost_usd,
+                    r.duration_active_ms / 1000
+                );
+            }
+        }
+        OutputFormat::Table => {
+            let mut table = Table::new();
+            table.load_preset(UTF8_BORDERS_ONLY);
+            table.set_content_arrangement(ContentArrangement::Dynamic);
+            table.set_header(vec!["Cost", "Source", "Org/Product", "Active", "Session"]);
+            for r in &rows {
+                table.add_row(vec![
+                    format!("${:.2}", r.cost_usd),
+                    r.source.clone(),
+                    format!("{}/{}", r.org, r.product),
+                    format!("{:.1}h", r.duration_active_ms as f64 / 3_600_000.0),
+                    r.session_key.clone(),
+                ]);
+            }
+            println!("{table}");
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn run_hours(cfg: &BurnlogConfig, gap_minutes: i64, filter: &FilterArgs) -> Result<()> {
+    let pricing = PricingResolver::load_default()?;
+    let store = open_and_maybe_refresh(cfg, &pricing, !filter.no_refresh)?;
+    let rep = query_hours(&store, &filter.to_filter(), gap_minutes)?;
+    match filter.format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
+        OutputFormat::Csv => {
+            println!(
+                "wall_clock_hours,session_hours,avg_concurrency,total_cost_usd,usd_per_wall_hour"
+            );
+            println!(
+                "{:.2},{:.2},{:.2},{:.2},{:.2}",
+                rep.wall_clock_hours,
+                rep.session_hours,
+                rep.avg_concurrency,
+                rep.total_cost_usd,
+                rep.usd_per_wall_hour
+            );
+        }
+        OutputFormat::Table => {
+            println!(
+                "Active wall-clock hours (gap <= {}m): {:.1} h",
+                rep.gap_minutes, rep.wall_clock_hours
+            );
+            println!(
+                "Total session-hours:                  {:.1} h",
+                rep.session_hours
+            );
+            println!(
+                "Average concurrency:                  {:.2}x",
+                rep.avg_concurrency
+            );
+            println!(
+                "Spend per wall-clock hour:            ${:.2}/hr",
+                rep.usd_per_wall_hour
+            );
+            println!(
+                "Spend per session-hour:               ${:.2}/hr",
+                rep.usd_per_session_hour
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn run_tools(cfg: &BurnlogConfig, args: &FilterArgs) -> Result<()> {
+    let pricing = PricingResolver::load_default()?;
+    let store = open_and_maybe_refresh(cfg, &pricing, !args.no_refresh)?;
+    let rep = query_tools(&store, &args.to_filter())?;
+    match args.format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
+        OutputFormat::Csv => {
+            println!(
+                "category,cost_usd,share_pct,calls,error_rate_pct,duration_hours,output_mb,image_mb"
+            );
+            for c in &rep.categories {
+                println!(
+                    "{},{:.4},{:.2},{},{:.2},{:.2},{:.2},{:.2}",
+                    c.category,
+                    c.cost_usd,
+                    c.share_pct,
+                    c.calls,
+                    c.error_rate_pct,
+                    c.duration_hours,
+                    c.output_mb,
+                    c.image_mb
+                );
+            }
+        }
+        OutputFormat::Table => {
+            let mut table = Table::new();
+            table.load_preset(UTF8_BORDERS_ONLY);
+            table.set_content_arrangement(ContentArrangement::Dynamic);
+            table.set_header(vec![
+                "Category", "Cost", "Share", "Calls", "Err%", "Hours", "Out MB", "Img MB",
+            ]);
+            for c in &rep.categories {
+                table.add_row(vec![
+                    c.category.clone(),
+                    format!("${:.2}", c.cost_usd),
+                    format!("{:.1}%", c.share_pct),
+                    c.calls.to_string(),
+                    format!("{:.1}%", c.error_rate_pct),
+                    format!("{:.1}", c.duration_hours),
+                    format!("{:.1}", c.output_mb),
+                    format!("{:.1}", c.image_mb),
+                ]);
+            }
+            println!("{table}");
+            println!(
+                "Pure CI/poll/log/sleep: ${:.2} ({:.1}%) | Including build/test: ${:.2} ({:.1}%)",
+                rep.ci_waste_usd,
+                rep.ci_waste_share_pct,
+                rep.ci_plus_build_usd,
+                rep.ci_plus_build_share_pct
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn run_bloat(cfg: &BurnlogConfig, limit: usize, filter: &FilterArgs) -> Result<()> {
+    let pricing = PricingResolver::load_default()?;
+    let store = open_and_maybe_refresh(cfg, &pricing, !filter.no_refresh)?;
+    let rep = query_bloat(&store, &pricing, &filter.to_filter(), limit)?;
+    match filter.format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
+        OutputFormat::Csv => {
+            println!(
+                "category,attributed_bloat_usd,share_of_total_pct,calls,injected_mb,avg_bloat_per_call_usd"
+            );
+            for c in &rep.by_category {
+                println!(
+                    "{},{:.4},{:.2},{},{:.2},{:.4}",
+                    c.category,
+                    c.attributed_bloat_usd,
+                    c.share_of_total_pct,
+                    c.calls,
+                    c.injected_mb,
+                    c.avg_bloat_per_call_usd
+                );
+            }
+        }
+        OutputFormat::Table => {
+            let mut table = Table::new();
+            table.load_preset(UTF8_BORDERS_ONLY);
+            table.set_content_arrangement(ContentArrangement::Dynamic);
+            table.set_header(vec![
+                "Category",
+                "Causal Bloat",
+                "Share",
+                "Calls",
+                "Injected MB",
+                "$/Call",
+            ]);
+            for c in &rep.by_category {
+                table.add_row(vec![
+                    c.category.clone(),
+                    format!("${:.2}", c.attributed_bloat_usd),
+                    format!("{:.1}%", c.share_of_total_pct),
+                    c.calls.to_string(),
+                    format!("{:.1}", c.injected_mb),
+                    format!("${:.3}", c.avg_bloat_per_call_usd),
+                ]);
+            }
+            println!("{table}");
+            println!(
+                "Analyzed {} sessions | gen=${:.2} + base_ctx=${:.2} + tool_bloat=${:.2} == ${:.2} (delta={:.2e})",
+                rep.sessions_analyzed,
+                rep.direct_gen_usd,
+                rep.baseline_ctx_usd,
+                rep.attributed_tool_bloat_usd,
+                rep.total_cost_usd,
+                rep.conservation_delta_usd
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn run_roi(
+    cfg: &BurnlogConfig,
+    with_prs: bool,
+    manifest: Option<&PathBuf>,
+    filter: &FilterArgs,
+) -> Result<()> {
+    let pricing = PricingResolver::load_default()?;
+    let mut store = open_and_maybe_refresh(cfg, &pricing, !filter.no_refresh)?;
+    let resolver = load_resolver(manifest);
+    let rep = query_roi(&mut store, &resolver, &filter.to_filter(), with_prs)?;
+    match filter.format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
+        OutputFormat::Csv => {
+            println!(
+                "repo,sessions,spend_usd,commits,merged_prs,net_loc,cost_per_commit,cost_per_100_loc"
+            );
+            for r in rep.rows.iter().filter(|r| r.is_git_repo) {
+                println!(
+                    "{},{},{:.2},{},{},{},{},{}",
+                    r.repo_label,
+                    r.sessions,
+                    r.spend_usd,
+                    r.commits,
+                    r.merged_prs,
+                    r.net_loc,
+                    r.cost_per_commit
+                        .map(|v| format!("{v:.2}"))
+                        .unwrap_or_default(),
+                    r.cost_per_100_loc
+                        .map(|v| format!("{v:.2}"))
+                        .unwrap_or_default()
+                );
+            }
+        }
+        OutputFormat::Table => {
+            let mut table = Table::new();
+            table.load_preset(UTF8_BORDERS_ONLY);
+            table.set_content_arrangement(ContentArrangement::Dynamic);
+            table.set_header(vec![
+                "Repo",
+                "Spend",
+                "Commits",
+                "PRs",
+                "$/Commit",
+                "$/100 LOC",
+            ]);
+            for r in rep.rows.iter().filter(|r| r.is_git_repo).take(25) {
+                table.add_row(vec![
+                    r.repo_label.clone(),
+                    format!("${:.2}", r.spend_usd),
+                    r.commits.to_string(),
+                    r.merged_prs.to_string(),
+                    r.cost_per_commit
+                        .map(|v| format!("${v:.2}"))
+                        .unwrap_or_else(|| "-".into()),
+                    r.cost_per_100_loc
+                        .map(|v| format!("${v:.2}"))
+                        .unwrap_or_else(|| "-".into()),
+                ]);
+            }
+            println!("{table}");
+            println!(
+                "Scanned {} repos | {} commits | {} merged PRs | ${:.2} total spend",
+                rep.repos_scanned, rep.total_commits, rep.total_merged_prs, rep.total_spend_usd
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn run_audit(cfg: &BurnlogConfig, no_refresh: bool, format: OutputFormat) -> Result<()> {
+    let pricing = PricingResolver::load_default()?;
+    let store = open_and_maybe_refresh(cfg, &pricing, !no_refresh)?;
+    let roots = DiscoveryRoots::from_env();
+    let rep = query_audit(&store, &roots)?;
+    match format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
+        OutputFormat::Csv => {
+            println!("severity,kind,summary,detail");
+            for f in &rep.findings {
+                println!("{},{},{:?},{:?}", f.severity, f.kind, f.summary, f.detail);
+            }
+        }
+        OutputFormat::Table => {
+            if rep.findings.is_empty() {
+                println!("burnlog audit: no findings");
+            } else {
+                for f in &rep.findings {
+                    println!(
+                        "[{:^8}] {:<20} {} ({})",
+                        f.severity.to_uppercase(),
+                        f.kind,
+                        f.summary,
+                        f.detail
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

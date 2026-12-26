@@ -84,6 +84,10 @@ pub struct SessionRecord {
     pub total_cost_usd: f64,
     pub is_local_model: bool,
     pub raw_extra_json: Option<String>,
+    #[serde(default)]
+    pub work_mode: Option<String>,
+    #[serde(default)]
+    pub user_prompts: u64,
 }
 
 /// Normalized per-turn usage record stored in `turns`.
@@ -148,6 +152,19 @@ pub struct GitOutcome {
     pub pr_number: Option<u64>,
     pub pr_merged_at_ms: Option<i64>,
     pub ci_passed: Option<bool>,
+}
+
+/// Generic tracked outcome record stored in `outcomes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutcomeRecord {
+    pub id: String,
+    pub project_key: String,
+    pub kind: String,
+    pub title: String,
+    pub occurred_ms: i64,
+    pub count: u64,
+    pub source: String,
+    pub metadata: Option<String>,
 }
 
 /// Atomic batch emitted by a `SourceAdapter` for one file or DB target.

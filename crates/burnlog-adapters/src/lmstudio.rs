@@ -124,6 +124,8 @@ impl SourceAdapter for LmStudioAdapter {
             total_cost_usd: 0.0,
             is_local_model: true,
             raw_extra_json: None,
+            work_mode: None,
+            user_prompts: 0,
         }];
 
         Ok(Some(ParseBatch {

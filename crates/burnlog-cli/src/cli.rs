@@ -1,0 +1,222 @@
+use std::path::PathBuf;
+
+use burnlog_analytics::QueryFilter;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum OutputFormat {
+    Table,
+    Json,
+    Csv,
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "burnlog",
+    version = burnlog_core::VERSION,
+    about = "Token spend, active hours, context bloat, and ROI profiler for AI coding agents"
+)]
+pub(crate) struct Cli {
+    #[command(subcommand)]
+    pub(crate) command: Commands,
+}
+
+#[derive(Debug, Args, Clone)]
+pub(crate) struct FilterArgs {
+    #[arg(long)]
+    pub(crate) since: Option<String>,
+    #[arg(long)]
+    pub(crate) until: Option<String>,
+    #[arg(long)]
+    pub(crate) device: Option<String>,
+    #[arg(long)]
+    pub(crate) source: Option<String>,
+    #[arg(long)]
+    pub(crate) model: Option<String>,
+    #[arg(long)]
+    pub(crate) include_undated: bool,
+    #[arg(long)]
+    pub(crate) plan: Option<String>,
+    #[arg(long)]
+    pub(crate) no_refresh: bool,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+    pub(crate) format: OutputFormat,
+}
+
+impl FilterArgs {
+    pub(crate) fn to_filter(&self) -> QueryFilter {
+        QueryFilter {
+            since: self.since.clone(),
+            until: self.until.clone(),
+            device: self.device.clone(),
+            source: self.source.clone(),
+            model: self.model.clone(),
+            include_undated: self.include_undated,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum Commands {
+    /// Daily token spend and session rollup
+    Daily(FilterArgs),
+    /// ISO-week token spend and session rollup
+    Weekly(FilterArgs),
+    /// Monthly token spend and session rollup
+    Monthly(FilterArgs),
+    /// Per-session token spend ranked by cost
+    Session(FilterArgs),
+    /// 5-hour billing window rollups and burn-rate projections
+    Blocks(FilterArgs),
+    /// Org, product, or repo attribution report with reconciliation check
+    Report {
+        #[arg(long, default_value = "org")]
+        level: String,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
+    /// Top most expensive sessions with project attribution
+    Top {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
+    /// Active wall-clock hours, session-hours, concurrency, and $/hr
+    Hours {
+        #[arg(long, default_value_t = 15)]
+        gap_minutes: i64,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
+    /// Tool-call spend, errors, durations, payload sizes, and CI waste
+    Tools(FilterArgs),
+    /// Compaction-aware causal context-bloat attribution
+    Bloat {
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
+    /// Outcome-normalized spend joined with local git commits and optional merged PRs
+    Roi {
+        #[arg(long)]
+        with_prs: bool,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
+    /// Detect CI polling loops, oversized images, unpriced models, and retention risks
+    Audit {
+        #[arg(long)]
+        no_refresh: bool,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
+    /// Launch the embedded local web UI bound strictly to 127.0.0.1
+    Ui {
+        #[arg(long, default_value_t = 4319)]
+        port: u16,
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// Ultra-fast statusline summary read straight from SQLite
+    Statusline {
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
+    /// Force an incremental index refresh and print timing stats
+    Refresh,
+    /// Export zero-prompt burnlog-bundle-v1 zstd archive to stdout or a file
+    Export {
+        #[arg(long, default_value_t = 0)]
+        since_cursor: i64,
+        #[arg(long, default_value = "bundle")]
+        format: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Multi-device sync over SSH, shared folders, or S3/R2
+    Sync {
+        #[command(subcommand)]
+        action: SyncCmd,
+    },
+    /// Initialize starter projects.toml and devices.toml in the config directory
+    Init {
+        #[arg(long)]
+        force: bool,
+    },
+    /// Interactively group unmapped folders into projects.toml
+    Group {
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[arg(long)]
+        no_refresh: bool,
+    },
+    /// Inspect agent roots, unpriced models, retention settings, peers, and SQLite health
+    Doctor,
+    /// Manage bundled/cached model pricing snapshots
+    Pricing {
+        #[command(subcommand)]
+        action: PricingCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum SyncCmd {
+    /// Push local burnlog-bundle-v1 archive to a shared folder or S3/R2 bucket
+    Push {
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        s3: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        since_cursor: i64,
+    },
+    /// Pull peer archives from SSH, a shared folder, or S3/R2
+    Pull {
+        #[arg(long)]
+        peer: Option<String>,
+        #[arg(long)]
+        remote_bin: Option<String>,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        s3: Option<String>,
+        #[arg(long)]
+        peer_id: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        since_cursor: i64,
+    },
+    /// Import legacy Python v0.3.0 ccusage.json and meta.json cache files
+    ImportLegacy {
+        #[arg(long)]
+        device: String,
+        #[arg(long)]
+        ccusage: PathBuf,
+        #[arg(long)]
+        meta: PathBuf,
+    },
+    /// Show sync peer checkpoints
+    Peers,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum PricingCmd {
+    /// Fetch fresh LiteLLM and models.dev pricing snapshots into the local cache
+    Update,
+    /// List known model prices (optionally filtered by substring)
+    List {
+        #[arg(long)]
+        filter: Option<String>,
+        #[arg(long, default_value_t = 40)]
+        limit: usize,
+    },
+    /// Show pricing details for a single model identifier
+    Show { model: String },
+}

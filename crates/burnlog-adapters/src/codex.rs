@@ -506,6 +506,8 @@ impl SourceAdapter for CodexAdapter {
                 total_cost_usd: total_cost,
                 is_local_model: false,
                 raw_extra_json,
+                work_mode: None,
+                user_prompts: 0,
             }]
         } else {
             Vec::new()

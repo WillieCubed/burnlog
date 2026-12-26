@@ -5,27 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::Result;
 use burnlog_core::{IndexStore, TokenCounts};
 use burnlog_pricing::PricingResolver;
-use chrono::{DateTime, Datelike, TimeZone, Utc};
+use chrono::{DateTime, Datelike};
 use serde::Serialize;
 
-/// Common query filters shared across CLI and web API endpoints.
-#[derive(Debug, Clone, Default)]
-pub struct QueryFilter {
-    pub since: Option<String>,
-    pub until: Option<String>,
-    pub device: Option<String>,
-    pub source: Option<String>,
-    pub model: Option<String>,
-    pub include_undated: bool,
-}
-
-impl QueryFilter {
-    pub fn bounds_ms(&self) -> (Option<i64>, Option<i64>) {
-        let since_ms = self.since.as_deref().and_then(parse_date_start_ms);
-        let until_ms = self.until.as_deref().and_then(parse_date_end_ms);
-        (since_ms, until_ms)
-    }
-}
+pub use crate::filter::QueryFilter;
 
 /// Aggregated spend and token row for `daily`, `weekly`, `monthly`, or `session`.
 #[derive(Debug, Clone, Serialize)]
@@ -463,28 +446,6 @@ fn format_iso(ts_ms: i64) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-fn parse_date_start_ms(s: &str) -> Option<i64> {
-    let parts: Vec<i32> = s.split('-').filter_map(|p| p.parse().ok()).collect();
-    if parts.len() == 3 {
-        Utc.with_ymd_and_hms(parts[0], parts[1] as u32, parts[2] as u32, 0, 0, 0)
-            .single()
-            .map(|d| d.timestamp_millis())
-    } else {
-        None
-    }
-}
-
-fn parse_date_end_ms(s: &str) -> Option<i64> {
-    let parts: Vec<i32> = s.split('-').filter_map(|p| p.parse().ok()).collect();
-    if parts.len() == 3 {
-        Utc.with_ymd_and_hms(parts[0], parts[1] as u32, parts[2] as u32, 23, 59, 59)
-            .single()
-            .map(|d| d.timestamp_millis() + 999)
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,6 +475,8 @@ mod tests {
                     total_cost_usd: 2.5,
                     is_local_model: false,
                     raw_extra_json: None,
+                    work_mode: None,
+                    user_prompts: 0,
                 }],
                 turns: vec![TurnRecord {
                     session_key: "d:claude:s1".into(),
