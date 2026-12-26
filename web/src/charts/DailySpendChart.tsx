@@ -319,7 +319,7 @@ export function DailySpendChart({
         ) : (
           <span class="chart-readout">
             <strong>{fmtUsd(windowTotal)}</strong> total ·{" "}
-            <strong>{fmtUsd(avgPerBucket)}</strong>/{unit} avg · {activeDayCount} active{" "}
+            <strong>{fmtUsd(avgPerBucket)}</strong>/{unit} · {activeDayCount} active{" "}
             {activeDayCount === 1 ? "day" : "days"}
           </span>
         )}

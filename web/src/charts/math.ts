@@ -344,45 +344,73 @@ export type BoxLabel =
   | { direction: "across"; lines: string[]; sub: string | null }
   | { direction: "down"; text: string; sub: string | null };
 
-// Averages for the 13px and 11.5px label styles in charts.css.
-const LABEL_CHAR_W = 6.6;
-const LABEL_SUB_CHAR_W = 6.2;
-const LABEL_PAD = 14;
+const LABEL_PAD = 13;
+const LABEL_MIN_CHARS = 7;
 
-function wrapInTwo(text: string, maxLen: number): string[] {
-  // A name this short reads better turned down the box than split in two.
-  if (text.length <= Math.max(maxLen, 8)) return [text];
-  // Break after a space or hyphen so the pieces still join back into the full name.
-  const at = Math.max(text.lastIndexOf(" ", maxLen), text.lastIndexOf("-", maxLen - 1) + 1);
-  if (at <= 0) return [text];
-  return [text.slice(0, at).trimEnd(), text.slice(at).trimStart()];
+/** Width in pixels of a label's name (13px, semibold) or its second line (11.5px). */
+export type MeasureLabel = (text: string, line: "name" | "sub") => number;
+
+const estimateLabel: MeasureLabel = (text, line) => text.length * (line === "name" ? 6.9 : 6.2);
+
+/** Shorten a name to a width, or return null when too little of it would be left to read. */
+function shortenToWidth(text: string, width: number, measure: MeasureLabel): string | null {
+  if (measure(text, "name") <= width) return text;
+  for (let kept = text.length - 1; kept >= LABEL_MIN_CHARS - 1; kept--) {
+    const short = `${text.slice(0, kept)}…`;
+    if (measure(short, "name") <= width) return short;
+  }
+  return null;
+}
+
+/** Break after a space or hyphen, as late as the first line allows. */
+function wrapInTwo(text: string, fits: (part: string) => boolean): string[] | null {
+  if (text.length <= LABEL_MIN_CHARS) return null;
+  for (let at = text.length - 1; at > 0; at--) {
+    if (text[at - 1] !== " " && text[at - 1] !== "-") continue;
+    const lines = [text.slice(0, at).trimEnd(), text.slice(at)];
+    if (lines.every(fits)) return lines;
+  }
+  return null;
 }
 
 /**
- * Pick the label that fits a box: across it, or down it when the box is tall and narrow.
- * `subs` lists the second line from longest to shortest. Returns null when no name would be readable.
+ * Pick the label that fits a box: across it, down it when the box is tall and narrow, across two
+ * lines, or shortened, in that order. `subs` lists the second line from longest to shortest.
+ * Returns null when no name would be readable.
  */
 export function fitBoxLabel(
   label: string,
   subs: string[],
   width: number,
   height: number,
+  measure: MeasureLabel = estimateLabel,
 ): BoxLabel | null {
-  const across = Math.floor((width - LABEL_PAD) / LABEL_CHAR_W);
-  const down = Math.floor((height - LABEL_PAD) / LABEL_CHAR_W);
-  const lines = height >= 60 ? wrapInTwo(label, across) : [label];
-  const fitsAcross = height >= 18 && lines.every((l) => l.length <= across);
+  const roomAcross = width - LABEL_PAD;
+  const roomDown = height - LABEL_PAD;
+  const fits = (text: string) => measure(text, "name") <= roomAcross;
+  const across = (lines: string[]): BoxLabel => ({
+    direction: "across",
+    lines,
+    sub:
+      height >= 26 + lines.length * 17
+        ? (subs.find((s) => measure(s, "sub") <= roomAcross) ?? null)
+        : null,
+  });
+  const down = (text: string): BoxLabel => ({
+    direction: "down",
+    text,
+    sub: subs.find((s) => measure(text, "name") + 8 + measure(s, "sub") <= roomDown) ?? null,
+  });
+  const canGoDown = width >= 20 && height > width;
 
-  if (!fitsAcross && width >= 20 && height > width && down >= Math.min(label.length, 8)) {
-    const sub = subs.find((s) => label.length + s.length + 2 <= down) ?? null;
-    return { direction: "down", text: shortLabel(label, down), sub };
-  }
-  if (height < 18 || (!fitsAcross && across < 7)) return null;
-  const subRoom = height >= 26 + lines.length * 17;
-  const sub = subRoom
-    ? subs.find((s) => s.length * LABEL_SUB_CHAR_W <= width - LABEL_PAD) ?? null
-    : null;
-  return { direction: "across", lines: lines.map((l) => shortLabel(l, across)), sub };
+  if (height >= 18 && fits(label)) return across([label]);
+  if (canGoDown && measure(label, "name") <= roomDown) return down(label);
+  const wrapped = height >= 44 ? wrapInTwo(label, fits) : null;
+  if (wrapped) return across(wrapped);
+  const shortAcross = height >= 18 ? shortenToWidth(label, roomAcross, measure) : null;
+  const shortDown = canGoDown ? shortenToWidth(label, roomDown, measure) : null;
+  if (shortDown && shortDown.length > (shortAcross?.length ?? 0)) return down(shortDown);
+  return shortAcross ? across([shortAcross]) : null;
 }
 
 /**

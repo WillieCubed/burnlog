@@ -196,6 +196,13 @@ th.num {
   opacity: 1;
 }
 
+.cell-primary,
+.cell-secondary,
+.cell-with-icon,
+th {
+  white-space: nowrap;
+}
+
 .cell-stack {
   display: flex;
   flex-direction: column;
@@ -254,8 +261,8 @@ tr.row-selected-turn td {
 }
 
 .detail-strip {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
   gap: 12px 20px;
   padding: 10px 14px;
   border-radius: var(--wc-radius-lg);
@@ -395,7 +402,6 @@ tr.row-selected-turn td {
 
 .legend {
   display: flex;
-  flex-wrap: wrap;
   gap: var(--wc-space-inline);
   font-size: var(--wc-text-body-small);
   align-items: center;
@@ -403,6 +409,7 @@ tr.row-selected-turn td {
 }
 
 .legend-btn {
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -469,4 +476,35 @@ tr.row-selected-turn td {
 
 .row-compact td {
   background: color-mix(in srgb, var(--wc-chart-2) 10%, transparent);
+}
+
+@container shell (max-width: 52rem) {
+  .legend {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+
+  /* The share repeats the spend column, so it is the first thing a narrow table gives up. */
+  .meter-col {
+    display: none;
+  }
+
+  .unmapped-paths .btn-label {
+    display: none;
+  }
+}
+
+@container shell (max-width: 20rem) {
+  .card {
+    padding: 16px;
+  }
+
+  .panel-head {
+    column-gap: 4px;
+  }
+
+  .legend-pct {
+    display: none;
+  }
 }

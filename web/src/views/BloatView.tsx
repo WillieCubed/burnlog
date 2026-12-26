@@ -145,7 +145,8 @@ export function BloatView({
               onClick={() => setPinnedSeg((prev) => (prev === seg.id ? null : seg.id))}
             >
               <span class="swatch" style={`background:${seg.color};`} />
-              {seg.label}: <strong>{fmtUsd(seg.usd)}</strong> ({seg.pct.toFixed(1)}%)
+              {seg.label}: <strong>{fmtUsd(seg.usd)}</strong>
+              <span class="legend-pct">({seg.pct.toFixed(1)}%)</span>
             </button>
           ))}
         </div>
@@ -239,7 +240,19 @@ export function BloatView({
                     sortDir={sortDir}
                     onSort={handleSort}
                   />
-                  <th>Share</th>
+                  <th class="meter-col">Share</th>
+                  <SortHeader
+                    label="Bloat"
+                    col="attributed_bloat_usd"
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    align="num"
+                    tooltip={{
+                      title: "Attributed tool bloat",
+                      body: "Spend incurred by resending this tool category's output in subsequent turns until compaction.",
+                    }}
+                    onSort={handleSort}
+                  />
                   <SortHeader
                     label="Calls"
                     col="calls"
@@ -254,18 +267,6 @@ export function BloatView({
                     sortKey={sortKey}
                     sortDir={sortDir}
                     align="num"
-                    onSort={handleSort}
-                  />
-                  <SortHeader
-                    label="Bloat"
-                    col="attributed_bloat_usd"
-                    sortKey={sortKey}
-                    sortDir={sortDir}
-                    align="num"
-                    tooltip={{
-                      title: "Attributed tool bloat",
-                      body: "Spend incurred by resending this tool category's output in subsequent turns until compaction.",
-                    }}
                     onSort={handleSort}
                   />
                 </tr>
@@ -306,7 +307,7 @@ export function BloatView({
                               <span class="cell-primary">{formatCategory(c.category)}</span>
                             </span>
                           </td>
-                          <td class="pareto-bar-cell">
+                          <td class="pareto-bar-cell meter-col">
                             <div class="meter">
                               <div
                                 class="meter-fill chart-2"
@@ -314,9 +315,9 @@ export function BloatView({
                               />
                             </div>
                           </td>
+                          <td class="num">{fmtUsd(c.attributed_bloat_usd)}</td>
                           <td class="num">{fmtNum(c.calls)}</td>
                           <td class="num">{fmtNum(c.injected_mb, 1)} MB</td>
-                          <td class="num">{fmtUsd(c.attributed_bloat_usd)}</td>
                         </tr>
                         {open && (
                           <tr class="detail-row">

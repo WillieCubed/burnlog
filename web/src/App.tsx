@@ -14,6 +14,7 @@ import {
   IconFolder,
   IconGitCommit,
   IconLayers,
+  IconMenu,
   IconRefresh,
   IconSearch,
   IconTerminal,
@@ -274,6 +275,29 @@ export function App() {
     data.loadSessionDetail,
   ]);
 
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const closeOutside = (e: Event) => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const closeOnEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setMenuOpen(false);
+      menuButtonRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("focusin", closeOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("focusin", closeOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [menuOpen]);
+
   const selectedSessionRow = useMemo(
     () => data.sessions.find((s) => s.session_key === data.selectedKey) ?? null,
     [data.sessions, data.selectedKey],
@@ -286,43 +310,66 @@ export function App() {
           <div class="brand">
             <h1>burnlog</h1>
           </div>
-          <nav class="nav" aria-label="Primary">
-            {(
-              [
-                ["overview", "Overview", <IconBarChart size={15} />],
-                ["projects", "Projects", <IconFolder size={15} />],
-                ["sessions", "Sessions", <IconTerminal size={15} />],
-                ["bloat", "Bloat & Tools", <IconLayers size={15} />],
-                ["roi", "Outcomes & Devices", <IconGitCommit size={15} />],
-              ] as const
-            ).map(([id, label, icon]) => (
-              <button
-                key={id}
-                type="button"
-                class={tab === id ? "active" : ""}
-                aria-current={tab === id ? "page" : undefined}
-                onClick={() => {
-                  if (id === "sessions") setDetailExpanded(false);
-                  if (window.location.hash.startsWith("#/sessions/")) {
-                    window.history.replaceState(null, "", "#/");
-                  }
-                  setTab(id);
-                }}
-              >
-                {icon}
-                <span>{label}</span>
-              </button>
-            ))}
-          </nav>
+          <div class="nav-wrap" ref={menuRef}>
+            <button
+              ref={menuButtonRef}
+              class="btn menu-btn"
+              type="button"
+              aria-label="Menu"
+              aria-expanded={menuOpen}
+              aria-controls="primary-nav"
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              {menuOpen ? <IconX size={18} /> : <IconMenu size={18} />}
+            </button>
+            <nav
+              id="primary-nav"
+              class={menuOpen ? "nav is-open" : "nav"}
+              aria-label="Primary"
+            >
+              {(
+                [
+                  ["overview", "Overview", <IconBarChart size={15} />],
+                  ["projects", "Projects", <IconFolder size={15} />],
+                  ["sessions", "Sessions", <IconTerminal size={15} />],
+                  ["bloat", "Bloat & Tools", <IconLayers size={15} />],
+                  ["roi", "Outcomes & Devices", <IconGitCommit size={15} />],
+                ] as const
+              ).map(([id, label, icon]) => (
+                <button
+                  key={id}
+                  type="button"
+                  class={tab === id ? "active" : ""}
+                  aria-current={tab === id ? "page" : undefined}
+                  onClick={() => {
+                    if (id === "sessions") setDetailExpanded(false);
+                    if (window.location.hash.startsWith("#/sessions/")) {
+                      window.history.replaceState(null, "", "#/");
+                    }
+                    setTab(id);
+                    if (menuOpen) {
+                      setMenuOpen(false);
+                      menuButtonRef.current?.focus();
+                    }
+                  }}
+                >
+                  {icon}
+                  <span>{label}</span>
+                </button>
+              ))}
+            </nav>
+          </div>
           <div class="actions">
             <button
               class="btn"
               type="button"
+              aria-label="Refresh index"
+              title="Refresh index"
               disabled={data.refreshing}
               onClick={data.handleRefresh}
             >
               <IconRefresh size={15} />
-              <span>{data.refreshing ? "Indexing…" : "Refresh index"}</span>
+              <span class="btn-label">{data.refreshing ? "Indexing…" : "Refresh index"}</span>
             </button>
           </div>
         </div>
@@ -420,32 +467,34 @@ export function App() {
                     ))}
                   </select>
                 )}
-                <div class="search-wrap">
-                  <IconSearch size={15} class="search-icon" />
-                  <input
-                    type="search"
-                    aria-label="Filter sessions"
-                    placeholder="Filter sessions…"
-                    value={search}
-                    onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
-                  />
-                  {search && (
-                    <button
-                      type="button"
-                      class="search-clear"
-                      aria-label="Clear search"
-                      onClick={() => {
-                        setSearch("");
-                        setDebouncedSearch("");
-                      }}
-                    >
-                      <IconX size={13} />
-                    </button>
-                  )}
-                </div>
               </>
             )}
           </div>
+          {tab === "sessions" && (
+            <div class="search-wrap view-search">
+              <IconSearch size={15} class="search-icon" />
+              <input
+                type="search"
+                aria-label="Filter sessions"
+                placeholder="Filter sessions…"
+                value={search}
+                onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
+              />
+              {search && (
+                <button
+                  type="button"
+                  class="search-clear"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setSearch("");
+                    setDebouncedSearch("");
+                  }}
+                >
+                  <IconX size={13} />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {data.error && (

@@ -459,17 +459,6 @@ export function RoiView({
                       onSort={handleSort}
                     />
                     <SortHeader
-                      label="Efficiency"
-                      col="efficiency"
-                      sortKey={sortKey}
-                      sortDir={sortDir}
-                      tooltip={{
-                        title: `Relative ${copy.unit} efficiency`,
-                        body: effTipBody,
-                      }}
-                      onSort={handleSort}
-                    />
-                    <SortHeader
                       label="Spend"
                       col="spend_usd"
                       sortKey={sortKey}
@@ -478,6 +467,17 @@ export function RoiView({
                       tooltip={{
                         title: "Attributed spend",
                         body: "API-equivalent token spend from sessions attributed to this project.",
+                      }}
+                      onSort={handleSort}
+                    />
+                    <SortHeader
+                      label="Efficiency"
+                      col="efficiency"
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      tooltip={{
+                        title: `Relative ${copy.unit} efficiency`,
+                        body: effTipBody,
                       }}
                       onSort={handleSort}
                     />
@@ -563,6 +563,7 @@ export function RoiView({
                               )}
                             </span>
                           </td>
+                          <td class="num">{fmtUsd(r.spend_usd)}</td>
                           <td class="inline-bar-cell">
                             <div
                               class="efficiency-meter"
@@ -586,7 +587,6 @@ export function RoiView({
                               <span class="meter-benchmark" aria-hidden="true" />
                             </div>
                           </td>
-                          <td class="num">{fmtUsd(r.spend_usd)}</td>
                           <td
                             class="num"
                             title={

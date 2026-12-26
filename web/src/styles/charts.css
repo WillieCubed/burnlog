@@ -428,8 +428,11 @@
 
 .breadcrumbs {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  white-space: nowrap;
   gap: 4px;
 }
 
@@ -585,8 +588,8 @@
 }
 
 .token-mix-metrics {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
   gap: 12px 20px;
   margin-top: var(--wc-space-stack);
   padding: 10px 14px;
@@ -827,18 +830,5 @@
 @media (hover: none) {
   .chart-hint {
     display: none;
-  }
-}
-
-@media (max-width: 640px) {
-  /* The readout takes its own line so the expand button stays put when a box is tapped. */
-  .spend-map-card .panel-head-actions {
-    display: contents;
-  }
-
-  .spend-map-card .panel-head .chart-readout {
-    order: 1;
-    width: 100%;
-    white-space: normal;
   }
 }
