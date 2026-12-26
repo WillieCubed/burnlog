@@ -1609,7 +1609,7 @@ export function RoiScatterChart({
   const labelBounds = { left: padL + 4, right: W - padR - 4, top: padT + 4, bottom: padT + plotH - 4 };
 
   const activeScoped = activeRow ? splitScopedLabel(activeRow.repo_label) : null;
-  const scatterTipBody = `Compares attributed token spend against git commits on a logarithmic scale. Dashed lines mark $1, $5, and $20 per commit. Click a dot to filter sessions.${omittedCount > 0 ? ` Excludes ${omittedCount} unmapped or sub-dollar row${omittedCount === 1 ? "" : "s"}.` : ""}`;
+  const scatterTipBody = `Compares attributed token spend against git commits on a logarithmic scale. Dashed lines mark $1, $5, and $20 per commit; lower-right points are more efficient, and clay marks $10 or more per commit. Click a dot to filter sessions.${omittedCount > 0 ? ` Excludes ${omittedCount} unmapped or sub-dollar row${omittedCount === 1 ? "" : "s"}.` : ""}`;
 
   return (
     <div class="card scatter-wrap" onMouseLeave={() => onHover(null)}>
