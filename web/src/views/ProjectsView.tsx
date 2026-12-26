@@ -304,9 +304,7 @@ export function ProjectsView({
       <strong>{fmtUsd(scopedTotal)}</strong> · {fmtNum(rows.length)}{" "}
       {tableTitle.toLowerCase()} · {fmtNum(scopedSessions)} sessions
     </span>
-  ) : (
-    <span class="chart-readout chart-hint">Hover a box to inspect</span>
-  );
+  ) : null;
 
   return (
     <div class={immersive ? "section-stack is-immersive" : "section-stack"}>
@@ -575,10 +573,15 @@ export function ProjectsView({
 
         {data.unmapped_paths.length > 0 && (
           <div class="card">
-            <h2 class="panel-title">Unmapped folders</h2>
-            <p class="muted" style="font-size:14px; margin-top:0;">
-              Add these paths to <span class="mono">projects.toml</span> to attribute their spend.
-            </p>
+            <div class="panel-head">
+              <span class="panel-title-wrap">
+                <h2 class="panel-title">Unmapped folders</h2>
+                <RichTooltip
+                  title="Unmapped folders"
+                  body="Add a folder to projects.toml to attribute its spend to a project."
+                />
+              </span>
+            </div>
             <table class="unmapped-paths">
               <tbody>
                 {data.unmapped_paths.slice(0, 10).map(([p, usd]) => (

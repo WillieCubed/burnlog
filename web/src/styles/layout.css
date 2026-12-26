@@ -562,13 +562,6 @@
   gap: 10px;
 }
 
-.card-note {
-  margin: -6px 0 14px;
-  font-size: 13px;
-  line-height: 18px;
-  color: var(--wc-on-surface-variant);
-}
-
 .device-line {
   display: inline-flex;
   align-items: center;

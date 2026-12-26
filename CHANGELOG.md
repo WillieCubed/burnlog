@@ -9,6 +9,7 @@
 - Corners in the page menu, the spend map, and table search fields now fit the shapes around them.
 - The Daily spend chart fills its card instead of leaving empty space above and below it.
 - The Outcomes, activity, and session context charts draw at the screen's own size, so their labels are readable on a phone.
+- Removed long explanations from the pages. The ones worth keeping are shorter and sit behind the info button next to each title.
 - Claude Code, Codex, and the other tools burnlog reads are now called harnesses in the web app, `--help`, and the README.
 - Tables show spend right after the name, so it is visible on a phone without scrolling.
 

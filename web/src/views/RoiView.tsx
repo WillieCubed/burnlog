@@ -254,7 +254,7 @@ export function RoiView({
           rateCol: "Per PR",
           extraCol: "Commits",
           unit: "PR",
-          note: "Merged PRs reflect local merge/squash subjects and synced GitHub history. PR size varies across teams, so treat this as a rough comparison.",
+          note: "Pull requests vary in size, so this is only a rough comparison.",
           emptyMsg: "No local git repositories matched indexed session paths.",
         }
       : metric === "hours"
@@ -268,7 +268,7 @@ export function RoiView({
             rateCol: "Per hour",
             extraCol: "Sessions",
             unit: "hr",
-            note: "Active hours compare both coding and non-coding projects on the same clock. Parallel agents can make hourly spend rise even when total time drops.",
+            note: "Sessions that run in parallel raise the spend per hour.",
             emptyMsg: "No projects matched indexed sessions in this window.",
           }
         : metric === "outcomes"
@@ -282,7 +282,7 @@ export function RoiView({
               rateCol: "Per deliverable",
               extraCol: "Active hrs",
               unit: "deliverable",
-              note: "Deliverables combine manually tracked outcomes with inferred file edits and distinct commits. Compare coding and non-coding projects on the same basis.",
+              note: "Counts file edits, commits, and anything you add with burnlog outcome add.",
               emptyMsg: "No deliverables or indexed projects matched this window.",
             }
           : {
@@ -295,7 +295,7 @@ export function RoiView({
               rateCol: "Per commit",
               extraCol: "Per 100 LOC",
               unit: "commit",
-              note: "Proxy metric — commit cadence varies across agents and repos, so cost per commit has no universal baseline. Compare within this slice or switch to Merged PRs, Active hours, or Deliverables.",
+              note: "Commits vary in size, so this is only a rough comparison.",
               emptyMsg: "No local git repositories matched indexed session paths.",
             };
 
@@ -304,13 +304,7 @@ export function RoiView({
     [insights?.devices],
   );
 
-  const showOutcomeHint =
-    metric === "outcomes" && outcomes != null && outcomes.total_tracked_outcomes === 0;
-
-  const effTipBody =
-    medianRate !== null
-      ? `Relative to this slice's median (${fmtUsd(medianRate)}/${copy.unit}). Fuller bars mean lower spend per ${copy.unit}: 100% at $0, 50% at the median tick, and clay marks 2× median (${fmtUsd(medianRate * 2)}/${copy.unit}) or higher.`
-      : `Relative to this slice's median spend per ${copy.unit}. Fuller bars mean lower spend per ${copy.unit}, with clay marking 2× median or higher.`;
+  const effTipBody = `Fuller bars cost less per ${copy.unit}, and the tick marks the median. Clay bars cost at least twice the median.`;
 
   return (
     <div class="section-stack">
@@ -403,22 +397,6 @@ export function RoiView({
           </div>
         </div>
       </div>
-
-      {showOutcomeHint && (
-        <div
-          class="card"
-          style="padding:14px 18px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;"
-        >
-          <span class="muted" style="font-size:13px;">
-            Showing inferred file edits and commits because no deliverables are tracked yet. Add
-            one with{" "}
-            <code class="mono" style="color:var(--wc-on-surface);">
-              burnlog outcome add --project &lt;key&gt; --kind doc --title &quot;...&quot;
-            </code>
-            .
-          </span>
-        </div>
-      )}
 
       {baseRows.length === 0 ? (
         <div class="card empty-state">{copy.emptyMsg}</div>
@@ -664,16 +642,18 @@ export function RoiView({
           </div>
         )}
 
-        <h3
-          class="muted"
-          style="margin:0 0 8px; font-size:var(--wc-text-label-medium); font-weight:600;"
-        >
-          Sync peers
-        </h3>
+        <span class="panel-title-wrap" style="margin-bottom:8px;">
+          <h3 class="muted" style="margin:0; font-size:var(--wc-text-label-medium); font-weight:600;">
+            Sync peers
+          </h3>
+          <RichTooltip
+            title="Sync peers"
+            body="Add another device with burnlog sync pull --peer <host>, or sync through a shared folder or S3."
+          />
+        </span>
         {devices.peers.length === 0 ? (
           <div class="empty-state" style="padding:20px;">
-            No remote sync peers yet. Run{" "}
-            <span class="mono">burnlog sync pull --peer &lt;host&gt;</span> or sync via folder/S3.
+            No sync peers.
           </div>
         ) : (
           <div class="table-wrap">
