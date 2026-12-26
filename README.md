@@ -1,8 +1,8 @@
 # burnlog
 
-`burnlog` is a single-binary Rust profiler and local web UI that tracks token spend, active wall-clock hours, causal context bloat, tool-call waste, and git/PR outcome ROI across AI coding agents. It indexes local agent logs in one incremental parallel pass into SQLite WAL storage and runs offline with no Python, Node, or Bun runtime requirement.
+`burnlog` is a single-binary Rust profiler and local web UI that tracks token spend, active wall-clock hours, causal context bloat, tool-call waste, and git/PR outcome ROI across AI coding agents. It indexes local harness logs in one incremental parallel pass into SQLite WAL storage and runs offline with no Python, Node, or Bun runtime requirement.
 
-## Supported agents
+## Supported harnesses
 
 - Claude Code (`~/.claude/projects/**/*.jsonl(.zst)`, streaming merge and subagent folding)
 - Codex (`~/.codex/state_5.sqlite`, `sessions/`, and `archived_sessions/`)
@@ -48,13 +48,13 @@ Run `burnlog group` to assign unmapped folders interactively into `~/.config/bur
 
 ## CLI commands
 
-Query commands accept shared filters `--since YYYY-MM-DD`, `--until YYYY-MM-DD`, `--device <id>`, `--source <agent>`, `--model <substr>`, `--include-undated`, `--no-refresh`, and `--format table|json|csv`.
+Query commands accept shared filters `--since YYYY-MM-DD`, `--until YYYY-MM-DD`, `--device <id>`, `--source <harness>`, `--model <substr>`, `--include-undated`, `--no-refresh`, and `--format table|json|csv`.
 
 - `burnlog daily|weekly|monthly|session [--plan <name>]` — token spend and session rollups, with optional flat-fee plan utilization.
 - `burnlog blocks` — 5-hour billing window rollups and burn-rate projections.
 - `burnlog report --level org|product|repo [--manifest <path>]` — attributed spend report with reconciliation delta.
 - `burnlog top [--limit 20] [--manifest <path>]` — top most expensive sessions with their titles and project attribution.
-- `burnlog messages <session> [--limit 20]` — spend in one session split by the messages you sent. burnlog reads the text from the agent's log on this device each time and never stores it.
+- `burnlog messages <session> [--limit 20]` — spend in one session split by the messages you sent. burnlog reads the text from the harness's log on this device each time and never stores it.
 - `burnlog hours [--gap-minutes 15]` — active wall-clock hours, session-hours, concurrency, and spend per hour.
 - `burnlog tools` — direct spend, error rate, duration, payload sizes, and CI waste by tool category.
 - `burnlog bloat [--limit 15]` — compaction-aware causal context-bloat attribution.
@@ -69,7 +69,7 @@ Query commands accept shared filters `--since YYYY-MM-DD`, `--until YYYY-MM-DD`,
 - `burnlog sync peers` — show recorded sync peer checkpoints.
 - `burnlog init [--force]` — write starter `projects.toml` and `devices.toml` in the config directory.
 - `burnlog group [--manifest <path>] [--no-refresh]` — interactively map unmapped folders into `projects.toml`.
-- `burnlog doctor` — inspect agent roots, unpriced turn counts, Claude retention settings, sync peers, and SQLite integrity.
+- `burnlog doctor` — inspect harness log folders, unpriced turn counts, Claude retention settings, sync peers, and SQLite integrity.
 - `burnlog pricing update` — refresh the local LiteLLM and `models.dev` pricing cache atomically.
 - `burnlog pricing list [--filter <substr>] [--limit 40]` — list known model prices.
 - `burnlog pricing show <model>` — print pricing JSON for a single model identifier.

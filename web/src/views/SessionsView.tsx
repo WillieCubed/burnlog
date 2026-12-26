@@ -224,7 +224,7 @@ export function SessionsView({
                   onSort={handleSort}
                 />
                 <SortHeader
-                  label="Agent"
+                  label="Harness"
                   col="agent"
                   sortKey={sortKey}
                   sortDir={sortDir}
@@ -337,7 +337,7 @@ export function SessionsView({
             <option value="cost">Sort: Spend</option>
             <option value="recent">Sort: Recent</option>
             <option value="active">Sort: Active</option>
-            <option value="agent">Sort: Agent</option>
+            <option value="agent">Sort: Harness</option>
             <option value="project">Sort: Project</option>
           </select>
         </div>
