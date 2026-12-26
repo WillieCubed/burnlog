@@ -305,7 +305,7 @@ export function ProjectsView({
       {tableTitle.toLowerCase()} · {fmtNum(scopedSessions)} sessions
     </span>
   ) : (
-    <span class="chart-readout">Hover a box to inspect</span>
+    <span class="chart-readout chart-hint">Hover a box to inspect</span>
   );
 
   return (
@@ -573,7 +573,7 @@ export function ProjectsView({
             <p class="muted" style="font-size:14px; margin-top:0;">
               Add these paths to <span class="mono">projects.toml</span> to attribute their spend.
             </p>
-            <table>
+            <table class="unmapped-paths">
               <tbody>
                 {data.unmapped_paths.slice(0, 10).map(([p, usd]) => (
                   <tr key={p}>

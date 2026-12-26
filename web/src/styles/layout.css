@@ -245,6 +245,7 @@
 
 .section-stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--wc-space-group);
 }
 
@@ -285,6 +286,7 @@
 
 .projects-secondary {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--wc-space-group);
   transition:
     opacity var(--wc-duration-effects) var(--wc-ease-effects),
@@ -408,7 +410,7 @@
 @media (max-width: 900px) {
   .two-col,
   .two-col-even {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
