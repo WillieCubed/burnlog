@@ -9,7 +9,9 @@ use burnlog_core::{IndexStore, SessionRecord, expand_home, local_home};
 use serde::Serialize;
 
 use crate::filter::QueryFilter;
-use crate::git::{canonical_git_common_dir, fetch_merged_prs_parallel, scan_git_logs_parallel};
+use crate::git::{
+    canonical_git_common_dir, fetch_merged_prs_parallel, main_checkout, scan_git_logs_parallel,
+};
 pub use crate::git::{parse_pr_number_from_subject, scan_git_log};
 use crate::rollups::filtered_session_costs_by_model;
 use crate::shared::filtered_deduped_sessions;
@@ -93,10 +95,18 @@ pub fn query_roi(
             .or_insert_with(|| canonical_git_common_dir(repo_path))
             .clone()
             .unwrap_or_else(|| expanded.clone());
+        // Worktrees can have different commits checked out and sessions arrive in no fixed order,
+        // so the checkout to count from cannot depend on which session is seen first.
+        let root = main_checkout(&common_dir).unwrap_or(expanded);
         entry
             .1
             .entry(common_dir)
-            .or_insert_with(|| expanded.clone());
+            .and_modify(|current| {
+                if root < *current {
+                    current.clone_from(&root);
+                }
+            })
+            .or_insert(root);
     }
 
     // Compute clamped `[scan_since, scan_until]` per repo group and scan unique git jobs in parallel.
@@ -377,6 +387,25 @@ mod tests {
         assert!((report.rows[0].spend_usd - 20.0).abs() < 1e-6);
         assert_eq!(report.rows[0].commits, 1);
         assert_eq!(report.total_commits, 1);
+
+        std::fs::write(wt_dir.join("b.txt"), "two\n").unwrap();
+        for args in [
+            &["add", "b.txt"][..],
+            &["commit", "-q", "-m", "only on the worktree"][..],
+        ] {
+            assert!(
+                Command::new("git")
+                    .args(["-C", &wt_str])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        for _ in 0..12 {
+            let report = query_roi(&mut store, &resolver, &QueryFilter::default(), false).unwrap();
+            assert_eq!(report.rows[0].commits, 1);
+        }
     }
 
     #[test]

@@ -72,6 +72,17 @@ pub(crate) fn canonical_git_common_dir(repo_path: &Path) -> Option<String> {
     Some(canonical.to_string_lossy().to_string())
 }
 
+/// Path of a repository's main checkout, given its shared git directory.
+///
+/// Returns `None` for bare repositories and submodules, whose git directory is not `<checkout>/.git`.
+pub(crate) fn main_checkout(common_dir: &str) -> Option<String> {
+    let dir = Path::new(common_dir);
+    if dir.file_name()? != ".git" {
+        return None;
+    }
+    Some(dir.parent()?.to_string_lossy().to_string())
+}
+
 /// Parse `git log --numstat` commits falling inside `[since_ms, until_ms]` (+24h buffer).
 ///
 /// Results are cached in-memory by `(repo_root, head_sha, since_ms, until_ms)` so repeated
