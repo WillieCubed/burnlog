@@ -36,9 +36,15 @@ impl IndexStore {
             let mut del_turns = tx.prepare_cached("DELETE FROM turns WHERE session_key = ?1")?;
             let mut del_tools =
                 tx.prepare_cached("DELETE FROM tool_calls WHERE session_key = ?1")?;
+            let mut del_session =
+                tx.prepare_cached("DELETE FROM sessions WHERE session_key = ?1")?;
             for sk in &batch.replace_sessions {
                 del_turns.execute(params![sk])?;
                 del_tools.execute(params![sk])?;
+                // A reparse that finds no work in the session would leave its old total behind.
+                if !batch.sessions.iter().any(|s| &s.session_key == sk) {
+                    del_session.execute(params![sk])?;
+                }
             }
         }
 
@@ -516,6 +522,51 @@ mod tests {
         assert_eq!(tcs[0].output_bytes, 128);
         assert!(tcs[0].is_error);
         assert!(tcs[0].is_ci_poll);
+    }
+
+    #[test]
+    fn replacing_a_session_removes_it_when_nothing_is_left() {
+        let mut store = IndexStore::open_in_memory().unwrap();
+        let session = |id: &str| SessionRecord {
+            session_key: format!("dev:codex:{id}"),
+            device_id: "dev".into(),
+            source: "codex".into(),
+            native_id: id.into(),
+            parent_session_key: None,
+            title_redacted: None,
+            cwd_primary: None,
+            org: None,
+            project: None,
+            repo: None,
+            started_at_ms: 1000,
+            ended_at_ms: 1000,
+            duration_active_ms: 0,
+            total_cost_usd: 2.0,
+            is_local_model: false,
+            raw_extra_json: None,
+            work_mode: None,
+            user_prompts: 0,
+        };
+        store
+            .upsert_parse_batch(&ParseBatch {
+                sessions: vec![session("empty"), session("kept")],
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .upsert_parse_batch(&ParseBatch {
+                sessions: vec![session("kept")],
+                replace_sessions: vec!["dev:codex:empty".into(), "dev:codex:kept".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        let left: String = store
+            .conn()
+            .query_row("SELECT group_concat(native_id) FROM sessions", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, "kept");
     }
 
     #[test]

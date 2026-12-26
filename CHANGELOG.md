@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.1.1 - 2026-12-26
+
+- Fixed `burnlog top` and the session list still showing old spend for forked Codex sessions that hold only history copied from their parent. The first refresh after updating reads every Codex log again.
+
 ## 1.1.0 - 2026-12-26
 
 - Sessions show the title that Claude Code, Codex, or Antigravity saved for them, and the session filter matches it.
