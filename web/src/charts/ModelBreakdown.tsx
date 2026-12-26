@@ -1,4 +1,4 @@
-import { useMemo } from "preact/hooks";
+import { useMemo, useState } from "preact/hooks";
 import { InsightsResp, fmtNum, fmtTok, fmtUsd } from "../api";
 import { RichTooltip } from "../ui";
 
@@ -18,6 +18,7 @@ interface DisplayModelRow {
 
 export function ModelBreakdown({ insights }: { insights?: InsightsResp | null }) {
   const modelData = insights?.models ?? null;
+  const [showAll, setShowAll] = useState(false);
 
   const rows = useMemo<DisplayModelRow[]>(() => {
     if (!modelData || modelData.rows.length === 0) return [];
@@ -27,7 +28,10 @@ export function ModelBreakdown({ insights }: { insights?: InsightsResp | null })
         b.turns - a.turns ||
         a.model.localeCompare(b.model),
     );
-    const visible = sorted.slice(0, MAX_VISIBLE_MODELS).map<DisplayModelRow>((r) => ({
+    // One leftover model takes the same row that "Other" would.
+    const limit =
+      showAll || sorted.length <= MAX_VISIBLE_MODELS + 1 ? sorted.length : MAX_VISIBLE_MODELS;
+    const visible = sorted.slice(0, limit).map<DisplayModelRow>((r) => ({
       key: r.model,
       model: r.model,
       cost_usd: r.cost_usd,
@@ -37,7 +41,7 @@ export function ModelBreakdown({ insights }: { insights?: InsightsResp | null })
       is_local: r.is_local,
       is_other: false,
     }));
-    const remainder = sorted.slice(MAX_VISIBLE_MODELS);
+    const remainder = sorted.slice(limit);
     if (remainder.length > 0) {
       const otherCost = remainder.reduce((sum, r) => sum + r.cost_usd, 0);
       const otherShare = remainder.reduce((sum, r) => sum + r.share_pct, 0);
@@ -47,7 +51,7 @@ export function ModelBreakdown({ insights }: { insights?: InsightsResp | null })
       visible.push({
         key: "__other__",
         model: "Other",
-        subtitle: `${remainder.length} ${remainder.length === 1 ? "model" : "models"}`,
+        subtitle: `${remainder.length} models`,
         cost_usd: otherCost,
         share_pct: otherShare,
         turns: otherTurns,
@@ -57,9 +61,10 @@ export function ModelBreakdown({ insights }: { insights?: InsightsResp | null })
       });
     }
     return visible;
-  }, [modelData]);
+  }, [modelData, showAll]);
 
   const localPct = modelData?.local_offload_share_pct ?? 0;
+  const canToggle = (modelData?.rows.length ?? 0) > MAX_VISIBLE_MODELS + 1;
 
   return (
     <div class="card model-card">
@@ -68,10 +73,10 @@ export function ModelBreakdown({ insights }: { insights?: InsightsResp | null })
           <h2 class="panel-title">By model</h2>
           <RichTooltip
             title="Model spend breakdown"
-            body="Estimated spend, turn volume, and share grouped by normalized model ID. Shows the top 8 models and collapses the remainder into Other."
+            body="Estimated spend, tokens, and turns for each model."
           />
         </span>
-        {modelData && localPct > 0 && (
+        {modelData && localPct >= 0.05 && (
           <div class="panel-head-actions">
             <span class="badge ok">
               {localPct.toFixed(1)}% local offload
@@ -94,9 +99,10 @@ export function ModelBreakdown({ insights }: { insights?: InsightsResp | null })
             <thead>
               <tr>
                 <th>Model</th>
-                <th>Share</th>
-                <th class="num">Turns</th>
                 <th class="num">Spend</th>
+                <th class="meter-col">Share</th>
+                <th class="num">Tokens</th>
+                <th class="num">Turns</th>
               </tr>
             </thead>
             <tbody>
@@ -110,10 +116,7 @@ export function ModelBreakdown({ insights }: { insights?: InsightsResp | null })
                     ? "var(--wc-chart-3)"
                     : "var(--wc-chart-1)";
                 return (
-                  <tr
-                    key={row.key}
-                    title={`${row.model}: ${fmtUsd(row.cost_usd)} · ${fmtNum(row.turns)} turns · ${fmtTok(row.tokens)} tokens`}
-                  >
+                  <tr key={row.key}>
                     <td class="model-name-cell">
                       <div class="model-name-wrap">
                         <span class={row.is_other ? "model-name is-other" : "model-name"}>
@@ -123,7 +126,8 @@ export function ModelBreakdown({ insights }: { insights?: InsightsResp | null })
                         {row.is_local && <span class="badge ok model-local-badge">Local</span>}
                       </div>
                     </td>
-                    <td class="model-share-cell">
+                    <td class="num">{fmtUsd(row.cost_usd)}</td>
+                    <td class="meter-col model-share-cell">
                       <div class="model-share-wrap">
                         <div class="meter">
                           <div
@@ -134,14 +138,24 @@ export function ModelBreakdown({ insights }: { insights?: InsightsResp | null })
                         <span class="model-share-pct">{row.share_pct.toFixed(1)}%</span>
                       </div>
                     </td>
+                    <td class="num">{fmtTok(row.tokens)}</td>
                     <td class="num">{fmtNum(row.turns)}</td>
-                    <td class="num">{fmtUsd(row.cost_usd)}</td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
         </div>
+      )}
+      {canToggle && (
+        <button
+          type="button"
+          class="btn btn-compact model-more"
+          aria-expanded={showAll}
+          onClick={() => setShowAll((v) => !v)}
+        >
+          {showAll ? "Show fewer" : `Show all ${fmtNum(modelData?.rows.length ?? 0)}`}
+        </button>
       )}
     </div>
   );
