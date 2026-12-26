@@ -13,7 +13,7 @@ use walkdir::WalkDir;
 
 use crate::classify::{active_duration_ms, normalize_model, parse_timestamp_str};
 use crate::protobuf::{parse_gen_metadata, parse_step_timestamp_ms};
-use crate::{AdapterContext, SourceAdapter, SourceTarget, check_sqlite_cursor};
+use crate::{AdapterContext, SourceAdapter, SourceTarget, check_sqlite_cursor, load_titles};
 
 pub const PARSER_VERSION: u32 = 2;
 
@@ -248,6 +248,13 @@ impl SourceAdapter for AntigravityAdapter {
                 Vec::new()
             },
         }))
+    }
+
+    fn session_titles(&self, roots: &DiscoveryRoots) -> HashMap<String, String> {
+        load_titles(
+            &roots.antigravity_dir.join("conversation_summaries.db"),
+            "SELECT conversation_id, title FROM conversation_summaries",
+        )
     }
 }
 

@@ -7,9 +7,11 @@ pub mod codex;
 pub mod copilot;
 pub mod gemini;
 pub mod lmstudio;
+pub mod messages;
 pub mod opencode;
 pub mod protobuf;
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -19,6 +21,8 @@ use anyhow::Result;
 use burnlog_core::{DiscoveryRoots, FileCursor, IndexStore, ParseBatch, TokenCounts};
 use burnlog_pricing::PricingResolver;
 use rayon::prelude::*;
+
+pub use messages::read_session_messages;
 
 /// One discovered log file or SQLite DB target.
 #[derive(Debug, Clone)]
@@ -45,6 +49,39 @@ pub trait SourceAdapter: Send + Sync {
         pricing: &PricingResolver,
         ctx: &AdapterContext,
     ) -> Result<Option<ParseBatch>>;
+
+    /// Session titles keyed by native ID, for agents that keep titles outside their session logs.
+    fn session_titles(&self, _roots: &DiscoveryRoots) -> HashMap<String, String> {
+        HashMap::new()
+    }
+}
+
+/// Title Claude Code gives every session it starts from a project, so it names nothing.
+const PLACEHOLDER_TITLE: &str = "Local session (from a project)";
+
+/// Collapse whitespace in a title the agent app saved, and drop titles that carry no name.
+pub(crate) fn clean_title(raw: &str) -> Option<String> {
+    let title = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!title.is_empty() && title != PLACEHOLDER_TITLE).then_some(title)
+}
+
+/// Load `(native ID, title)` rows from an agent's own SQLite file. Titles are optional, so an
+/// absent file or an older schema yields none.
+pub(crate) fn load_titles(db_path: &Path, sql: &str) -> HashMap<String, String> {
+    let read = || -> Result<HashMap<String, String>> {
+        let conn = burnlog_core::open_readonly_sqlite(db_path)?;
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        Ok(rows
+            .flatten()
+            .filter_map(|(id, raw)| Some((id, clean_title(&raw)?)))
+            .collect())
+    };
+    if db_path.is_file() {
+        read().unwrap_or_default()
+    } else {
+        HashMap::new()
+    }
 }
 
 /// Metadata check outcome determining whether to skip, append, or reparse a target.
@@ -279,6 +316,11 @@ fn run_indexer_with_adapters(
             }
             store.upsert_parse_batches(&batches)?;
         }
+        store.update_session_titles(
+            &ctx.device_id,
+            adapter.id(),
+            &adapter.session_titles(roots),
+        )?;
         if profile {
             eprintln!(
                 "[profile] {:<12} files={:>6} updated={:>6} errored={:>4} parse={}ms write={}ms total={}ms",

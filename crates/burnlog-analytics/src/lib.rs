@@ -8,6 +8,7 @@ pub mod filter;
 pub mod git;
 pub mod hours;
 pub mod insights;
+pub mod messages;
 pub mod models;
 pub mod outcomes;
 pub mod report;
@@ -29,6 +30,7 @@ pub use insights::{
     ConcurrencyBreakdown, ContextTaxBreakdown, DeviceRow, HeatmapCell, InsightsReport,
     SubagentBreakdown, WasteBreakdown, query_insights,
 };
+pub use messages::{MessageCost, MessageCosts, cost_by_message};
 pub use models::{ModelBreakdown, ModelRow, query_models};
 pub use outcomes::{OutcomeItem, OutcomesReport, ProjectOutcomesRow, query_outcomes};
 pub use report::{AttributionReport, AttributionRow, query_report};
