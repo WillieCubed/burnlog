@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The spend map is taller, turns labels sideways in narrow boxes, and combines the smallest boxes into one that opens when you click it. It now draws at the screen's own size, so its labels are readable on a phone.
+- Fixed Projects, Bloat & Tools, and Outcomes & Devices running off the right edge of a phone screen.
+
 ## 1.1.1 - 2026-12-26
 
 - Fixed `burnlog top` and the session list still showing old spend for forked Codex sessions that hold only history copied from their parent.
