@@ -6,6 +6,8 @@ import {
   SunburstChart,
   SunburstNode,
 } from "../charts";
+import { ActivityHeatmap } from "../charts/ActivityHeatmap";
+import { ModelBreakdown } from "../charts/ModelBreakdown";
 import {
   IconClock,
   IconDollar,
@@ -19,6 +21,7 @@ export function OverviewView({
   data,
   orgs,
   products,
+  insights,
   activeSource,
   globalSince,
   onToggleSource,
@@ -258,6 +261,62 @@ export function OverviewView({
                     );
                   })}
                 </div>
+                {insights && (() => {
+                  const cache = insights.cache;
+                  const sub = insights.subagent;
+                  const promptTokens =
+                    cache.input_tokens +
+                    cache.cache_read_tokens +
+                    cache.cache_write_5m_tokens +
+                    cache.cache_write_1h_tokens;
+                  const savingsBody =
+                    cache.est_cache_write_penalty_usd > 0
+                      ? `Difference between uncached input rates and cached read pricing. Cache writes added roughly ${fmtUsd(cache.est_cache_write_penalty_usd)}.`
+                      : "Difference between uncached input rates and cached read pricing across prompt tokens.";
+                  return (
+                    <div class="token-mix-metrics">
+                      <div class="token-mix-metric">
+                        <span class="token-mix-metric-label">
+                          <span>Cache hit rate</span>
+                          <RichTooltip
+                            title="Cache hit rate"
+                            body={
+                              promptTokens > 0
+                                ? `Share of prompt tokens served from cache (${fmtTok(cache.cache_read_tokens)} read out of ${fmtTok(promptTokens)} prompt tokens).`
+                                : "No prompt tokens recorded in this filter."
+                            }
+                          />
+                        </span>
+                        <strong class="token-mix-metric-value">
+                          {cache.cache_hit_rate_pct.toFixed(1)}%
+                        </strong>
+                      </div>
+                      <div class="token-mix-metric">
+                        <span class="token-mix-metric-label">
+                          <span>Est. cache savings</span>
+                          <RichTooltip title="Estimated cache savings" body={savingsBody} />
+                        </span>
+                        <strong class="token-mix-metric-value">
+                          {fmtUsd(cache.est_cache_savings_usd)}
+                        </strong>
+                      </div>
+                      {sub.subagent_share_pct > 0 && (
+                        <div class="token-mix-metric">
+                          <span class="token-mix-metric-label">
+                            <span>Subagent share</span>
+                            <RichTooltip
+                              title="Subagent spend share"
+                              body={`Portion of estimated spend from subagent sessions (${fmtUsd(sub.subagent_cost_usd)} across ${fmtNum(sub.subagent_turns)} turns in ${fmtNum(sub.subagent_sessions)} sessions).`}
+                            />
+                          </span>
+                          <strong class="token-mix-metric-value">
+                            {sub.subagent_share_pct.toFixed(1)}%
+                          </strong>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </>
             ) : (
               <div class="empty-state">No token breakdown available.</div>
@@ -265,6 +324,11 @@ export function OverviewView({
           </div>
         </div>
       )}
+
+      <div class="overview-insights-grid">
+        <ModelBreakdown insights={insights} />
+        <ActivityHeatmap insights={insights} />
+      </div>
     </>
   );
 }
