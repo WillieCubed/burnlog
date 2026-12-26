@@ -2,10 +2,12 @@
 
 ## Unreleased
 
+## 1.2.0 - 2026-12-26
+
 - `burnlog models` shows spend, share, turns, and tokens for each model. `--breakdown` splits every row of `burnlog daily`, `weekly`, `monthly`, and `session` by model.
 - The model table on the Overview page moved up to follow the daily chart, shows tokens, and can list every model.
 - The spend map is taller, turns labels sideways in narrow boxes, and combines the smallest boxes into one that opens when you click it. It now draws at the screen's own size, so its labels are readable on a phone.
-- Fixed Projects, Bloat & Tools, and Outcomes & Devices running off the right edge of a phone screen.
+- Fixed Projects, Context & Tools, and Outcomes & Devices running off the right edge of a phone screen.
 - Controls no longer wrap onto a second line on phones and tablets. The page tabs move into a menu, filters scroll sideways, and Refresh index becomes an icon on a phone.
 - Pages use a narrower margin on phones, which leaves more room for cards and charts.
 - Corners in the page menu, the spend map, and table search fields now fit the shapes around them.
