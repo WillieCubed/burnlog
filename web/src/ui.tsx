@@ -101,6 +101,7 @@ export function RichTooltip({
 }) {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const pointerTypeRef = useRef("");
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number; side: "top" | "bottom" }>({
     top: 0,
@@ -172,13 +173,26 @@ export function RichTooltip({
         class="tip-trigger"
         aria-label={label ?? `About ${title}`}
         aria-expanded={open}
-        onMouseEnter={show}
-        onMouseLeave={scheduleHide}
-        onFocus={show}
+        // A tap also counts as hover and focus, which would open the tooltip just before the click
+        // closed it. Only a mouse opens it by hovering, and only the keyboard by focusing.
+        onPointerEnter={(e) => {
+          if (e.pointerType === "mouse") show();
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === "mouse") scheduleHide();
+        }}
+        onPointerDown={(e) => {
+          pointerTypeRef.current = e.pointerType;
+        }}
+        onFocus={(e) => {
+          if (e.currentTarget.matches(":focus-visible")) show();
+        }}
         onBlur={scheduleHide}
         onClick={(e) => {
           e.stopPropagation();
-          if (open) setOpen(false);
+          const byMouse = pointerTypeRef.current === "mouse";
+          pointerTypeRef.current = "";
+          if (open && !byMouse) setOpen(false);
           else show();
         }}
       >
