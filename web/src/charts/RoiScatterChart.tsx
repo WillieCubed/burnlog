@@ -208,7 +208,7 @@ export function RoiScatterChart({
   const activeScoped = activeRow ? splitScopedLabel(activeRow.repo_label) : null;
   const activeRate = activeRow ? cfg.rateVal(activeRow) : null;
   const activeX = activeRow ? cfg.xVal(activeRow) : 0;
-  const tipBody = `${note} Clay dots cost at least twice the median per ${cfg.unit}.`;
+  const tipBody = `${note} Clay dots cost at least twice the median.`;
 
   return (
     <div class="card scatter-wrap" onMouseLeave={() => onHover(null)}>
