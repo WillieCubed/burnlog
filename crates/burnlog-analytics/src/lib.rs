@@ -37,7 +37,7 @@ pub use report::{AttributionReport, AttributionRow, query_report};
 pub use roi::{RoiReport, RoiRow, query_roi};
 pub use rollups::{
     BillingBlock, PlanSummary, RollupReport, RollupRow, SourceSummary, StatuslineSnapshot,
-    query_blocks, query_rollup, query_statusline,
+    query_blocks, query_rollup, query_rollup_by_model, query_statusline,
 };
 pub use sessions::{SessionsPage, SessionsQuery, TopSessionRow, query_sessions_page, query_top};
 pub use shared::{filtered_deduped_sessions, session_matches_bounds};

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use burnlog_core::IndexStore;
+use burnlog_core::{IndexStore, TokenCounts};
 use serde::Serialize;
 
 use crate::filter::QueryFilter;
@@ -18,6 +18,8 @@ pub struct ModelRow {
     pub share_pct: f64,
     pub turns: usize,
     pub tokens: u64,
+    /// The same tokens split by billing bucket.
+    pub token_counts: TokenCounts,
     pub is_local: bool,
 }
 
@@ -28,6 +30,8 @@ pub struct ModelBreakdown {
     pub local_offload_share_pct: f64,
     pub local_turns: usize,
     pub total_turns: usize,
+    pub total_tokens: u64,
+    pub total_cost_usd: f64,
 }
 
 #[derive(Default)]
@@ -35,7 +39,7 @@ struct ModelAcc {
     cost_usd: f64,
     turns: usize,
     local_turns: usize,
-    tokens: u64,
+    tokens: TokenCounts,
 }
 
 /// Single-pass accumulator shared between standalone queries and `query_insights`.
@@ -44,11 +48,18 @@ pub(crate) struct ModelAccumulator {
     by_model: BTreeMap<String, ModelAcc>,
     local_turns: usize,
     total_turns: usize,
+    total_tokens: u64,
     total_cost_usd: f64,
 }
 
 impl ModelAccumulator {
-    pub(crate) fn record(&mut self, model: &str, tokens: u64, cost_usd: f64, is_local: bool) {
+    pub(crate) fn record(
+        &mut self,
+        model: &str,
+        tokens: &TokenCounts,
+        cost_usd: f64,
+        is_local: bool,
+    ) {
         let key = if model.trim().is_empty() {
             "unknown"
         } else {
@@ -57,12 +68,13 @@ impl ModelAccumulator {
         let entry = self.by_model.entry(key.to_string()).or_default();
         entry.cost_usd += cost_usd;
         entry.turns += 1;
-        entry.tokens = entry.tokens.saturating_add(tokens);
+        entry.tokens.add_assign(tokens);
         if is_local {
             entry.local_turns += 1;
             self.local_turns += 1;
         }
         self.total_turns += 1;
+        self.total_tokens = self.total_tokens.saturating_add(tokens.total());
         self.total_cost_usd += cost_usd;
     }
 
@@ -80,7 +92,8 @@ impl ModelAccumulator {
                 cost_usd: acc.cost_usd,
                 share_pct: acc.cost_usd / denom * 100.0,
                 turns: acc.turns,
-                tokens: acc.tokens,
+                tokens: acc.tokens.total(),
+                token_counts: acc.tokens,
                 is_local: acc.turns > 0 && acc.local_turns == acc.turns,
             })
             .collect();
@@ -101,6 +114,8 @@ impl ModelAccumulator {
             local_offload_share_pct,
             local_turns: self.local_turns,
             total_turns: self.total_turns,
+            total_tokens: self.total_tokens,
+            total_cost_usd: self.total_cost_usd,
         }
     }
 }
@@ -116,7 +131,8 @@ pub fn query_models(store: &IndexStore, filter: &QueryFilter) -> Result<ModelBre
     let tf = SqlTurnFilter::from_query(filter);
     let sql = format!(
         "SELECT t.session_key, s.source, s.is_local_model, t.model,
-                t.input_tokens + t.output_tokens + t.cache_read_tokens + t.cache_write_5m_tokens + t.cache_write_1h_tokens + t.reasoning_tokens,
+                t.input_tokens, t.output_tokens, t.cache_read_tokens,
+                t.cache_write_5m_tokens, t.cache_write_1h_tokens, t.reasoning_tokens,
                 t.cost_usd, t.request_key
          FROM turns t
          JOIN sessions s ON s.session_key = t.session_key
@@ -133,9 +149,16 @@ pub fn query_models(store: &IndexStore, filter: &QueryFilter) -> Result<ModelBre
             r.get::<_, String>(1)?,
             r.get::<_, i32>(2)? != 0,
             r.get::<_, String>(3)?,
-            r.get::<_, i64>(4)?.max(0) as u64,
-            r.get::<_, f64>(5)?,
-            r.get::<_, Option<String>>(6)?,
+            TokenCounts {
+                input: r.get::<_, i64>(4)?.max(0) as u64,
+                output: r.get::<_, i64>(5)?.max(0) as u64,
+                cache_read: r.get::<_, i64>(6)?.max(0) as u64,
+                cache_write_5m: r.get::<_, i64>(7)?.max(0) as u64,
+                cache_write_1h: r.get::<_, i64>(8)?.max(0) as u64,
+                reasoning: r.get::<_, i64>(9)?.max(0) as u64,
+            },
+            r.get::<_, f64>(10)?,
+            r.get::<_, Option<String>>(11)?,
         ))
     })? {
         let (sk, src, is_local, model, tokens, cost_usd, req_key) = row?;
@@ -148,7 +171,7 @@ pub fn query_models(store: &IndexStore, filter: &QueryFilter) -> Result<ModelBre
         {
             continue;
         }
-        acc.record(&model, tokens, cost_usd, is_local);
+        acc.record(&model, &tokens, cost_usd, is_local);
     }
     Ok(acc.finish())
 }
@@ -156,7 +179,7 @@ pub fn query_models(store: &IndexStore, filter: &QueryFilter) -> Result<ModelBre
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burnlog_core::{ParseBatch, SessionRecord, TokenCounts, TurnRecord};
+    use burnlog_core::{ParseBatch, SessionRecord, TurnRecord};
 
     #[test]
     fn computes_model_shares_and_local_offload_ratio() {
@@ -231,5 +254,9 @@ mod tests {
         assert_eq!(breakdown.rows[2].model, "local-m1");
         assert!(breakdown.rows[2].is_local);
         assert_eq!(breakdown.rows[2].tokens, 4_000);
+        assert_eq!(breakdown.rows[2].token_counts.input, 4_000);
+        assert_eq!(breakdown.total_tokens, 5_500);
+        let row_cost: f64 = breakdown.rows.iter().map(|r| r.cost_usd).sum();
+        assert!((row_cost - breakdown.total_cost_usd).abs() < 1e-9);
     }
 }

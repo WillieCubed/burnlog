@@ -54,6 +54,9 @@ pub(crate) struct RollupArgs {
     /// Subscription plan name from pricing.toml for utilization tracking
     #[arg(long)]
     pub(crate) plan: Option<String>,
+    /// Split every row by model
+    #[arg(long)]
+    pub(crate) breakdown: bool,
     #[command(flatten)]
     pub(crate) filter: FilterArgs,
 }
@@ -81,6 +84,8 @@ pub(crate) enum Commands {
     Monthly(RollupArgs),
     /// Per-session token spend ranked by cost
     Session(RollupArgs),
+    /// Spend, tokens, and turns by model
+    Models(FilterArgs),
     /// 5-hour billing window rollups and burn-rate projections
     Blocks(FilterArgs),
     /// Org, product, or repo attribution report with reconciliation check

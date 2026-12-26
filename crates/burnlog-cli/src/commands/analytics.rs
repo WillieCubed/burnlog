@@ -3,12 +3,13 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use burnlog_adapters::read_session_messages;
 use burnlog_analytics::{
-    cost_by_message, query_audit, query_bloat, query_blocks, query_hours, query_report, query_roi,
-    query_rollup, query_statusline, query_tools, query_top,
+    ModelRow, cost_by_message, query_audit, query_bloat, query_blocks, query_hours, query_models,
+    query_report, query_roi, query_rollup, query_rollup_by_model, query_statusline, query_tools,
+    query_top,
 };
 use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, now_ms};
 use burnlog_pricing::PricingResolver;
-use comfy_table::{ContentArrangement, Table, presets::UTF8_BORDERS_ONLY};
+use comfy_table::{CellAlignment, ContentArrangement, Table, presets::UTF8_BORDERS_ONLY};
 
 use crate::cli::{FilterArgs, OutputFormat, RollupArgs};
 use crate::commands::{load_resolver, open_and_maybe_refresh};
@@ -67,10 +68,97 @@ pub(crate) fn run_statusline(cfg: &BurnlogConfig, format: OutputFormat) -> Resul
     Ok(())
 }
 
+const MODEL_CSV_COLUMNS: &str =
+    "turns,input,output,cache_read,cache_write_5m,cache_write_1h,reasoning,total_tokens,cost_usd";
+
+/// One model's values in the order of [`MODEL_CSV_COLUMNS`].
+fn model_csv_values(m: &ModelRow) -> String {
+    let t = &m.token_counts;
+    format!(
+        "{},{},{},{},{},{},{},{},{:.6}",
+        m.turns,
+        t.input,
+        t.output,
+        t.cache_read,
+        t.cache_write_5m,
+        t.cache_write_1h,
+        t.reasoning,
+        m.tokens,
+        m.cost_usd
+    )
+}
+
+pub(crate) fn run_models(cfg: &BurnlogConfig, args: &FilterArgs) -> Result<()> {
+    let pricing = PricingResolver::load_default()?;
+    let store = open_and_maybe_refresh(cfg, &pricing, !args.no_refresh)?;
+    let report = query_models(&store, &args.to_filter())?;
+    match args.format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+        OutputFormat::Csv => {
+            println!("model,{MODEL_CSV_COLUMNS},share_pct");
+            for m in &report.rows {
+                println!(
+                    "{},{},{:.4}",
+                    csv_escape(&m.model),
+                    model_csv_values(m),
+                    m.share_pct
+                );
+            }
+        }
+        OutputFormat::Table => {
+            let mut table = Table::new();
+            table.load_preset(UTF8_BORDERS_ONLY);
+            table.set_content_arrangement(ContentArrangement::Dynamic);
+            table.set_header(vec![
+                "Model",
+                "Cost",
+                "Share",
+                "Turns",
+                "Input",
+                "Output",
+                "Cache read",
+                "Cache write",
+                "Tokens",
+            ]);
+            for column in table.column_iter_mut().skip(1) {
+                column.set_cell_alignment(CellAlignment::Right);
+            }
+            for m in &report.rows {
+                let t = &m.token_counts;
+                table.add_row(vec![
+                    m.model.clone(),
+                    format!("${:.2}", m.cost_usd),
+                    format!("{:.1}%", m.share_pct),
+                    m.turns.to_string(),
+                    fmt_tokens(t.input),
+                    fmt_tokens(t.output + t.reasoning),
+                    fmt_tokens(t.cache_read),
+                    fmt_tokens(t.cache_write_5m + t.cache_write_1h),
+                    fmt_tokens(m.tokens),
+                ]);
+            }
+            println!("{table}");
+            println!(
+                "Total: {} models | {} turns | {} tokens | ${:.2}",
+                report.rows.len(),
+                report.total_turns,
+                fmt_tokens(report.total_tokens),
+                report.total_cost_usd
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn run_rollup(cfg: &BurnlogConfig, gran: &str, args: &RollupArgs) -> Result<()> {
     let pricing = PricingResolver::load_default()?;
     let store = open_and_maybe_refresh(cfg, &pricing, !args.filter.no_refresh)?;
-    let report = query_rollup(
+    let query = if args.breakdown {
+        query_rollup_by_model
+    } else {
+        query_rollup
+    };
+    let report = query(
         &store,
         gran,
         &args.filter.to_filter(),
@@ -79,6 +167,19 @@ pub(crate) fn run_rollup(cfg: &BurnlogConfig, gran: &str, args: &RollupArgs) -> 
     )?;
     match args.filter.format {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+        OutputFormat::Csv if args.breakdown => {
+            println!("key,model,{MODEL_CSV_COLUMNS}");
+            for r in &report.rows {
+                for m in &r.by_model {
+                    println!(
+                        "{},{},{}",
+                        csv_escape(&r.key),
+                        csv_escape(&m.model),
+                        model_csv_values(m)
+                    );
+                }
+            }
+        }
         OutputFormat::Csv => {
             println!(
                 "key,sessions,turns,input,output,cache_read,cache_write_5m,cache_write_1h,reasoning,total_tokens,cost_usd"
@@ -117,6 +218,15 @@ pub(crate) fn run_rollup(cfg: &BurnlogConfig, gran: &str, args: &RollupArgs) -> 
                     format!("${:.2}", r.cost_usd),
                     r.sources.join(","),
                 ]);
+                for m in &r.by_model {
+                    table.add_row(vec![
+                        format!("  {}", m.model),
+                        String::new(),
+                        m.turns.to_string(),
+                        fmt_tokens(m.tokens),
+                        format!("${:.2}", m.cost_usd),
+                    ]);
+                }
             }
             println!("{table}");
             println!(

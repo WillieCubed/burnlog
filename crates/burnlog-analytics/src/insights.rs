@@ -217,7 +217,7 @@ pub fn query_insights(
             continue;
         }
         let tok_total = tokens.total();
-        model_acc.record(&model, tok_total, cost_usd, sess.is_local_model);
+        model_acc.record(&model, &tokens, cost_usd, sess.is_local_model);
         cache_acc.record(&model, &tokens, pricing);
 
         total_cost += cost_usd;
