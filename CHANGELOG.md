@@ -7,6 +7,8 @@
 - Controls no longer wrap onto a second line on phones and tablets. The page tabs move into a menu, filters scroll sideways, and Refresh index becomes an icon on a phone.
 - Pages use a narrower margin on phones, which leaves more room for cards and charts.
 - Corners in the page menu, the spend map, and table search fields now fit the shapes around them.
+- The Daily spend chart fills its card instead of leaving empty space above and below it.
+- Claude Code, Codex, and the other tools burnlog reads are now called harnesses in the web app, `--help`, and the README.
 - Tables show spend right after the name, so it is visible on a phone without scrolling.
 
 ## 1.1.1 - 2026-12-26

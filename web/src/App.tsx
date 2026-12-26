@@ -414,11 +414,11 @@ export function App() {
               </button>
             )}
             <select
-              aria-label="Filter by agent"
+              aria-label="Filter by harness"
               value={source}
               onChange={(e) => setSource((e.target as HTMLSelectElement).value)}
             >
-              <option value="">All agents</option>
+              <option value="">All harnesses</option>
               <option value="claude">Claude</option>
               <option value="codex">Codex</option>
               <option value="antigravity">Antigravity</option>

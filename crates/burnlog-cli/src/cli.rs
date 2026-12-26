@@ -32,7 +32,7 @@ pub(crate) struct FilterArgs {
     /// Restrict query to a single device ID
     #[arg(long)]
     pub(crate) device: Option<String>,
-    /// Restrict query to a single agent source (e.g. claude, codex, antigravity, gemini, copilot, opencode, lmstudio)
+    /// Restrict query to a single harness (e.g. claude, codex, antigravity, gemini, copilot, opencode, lmstudio)
     #[arg(long)]
     pub(crate) source: Option<String>,
     /// Filter turns by case-insensitive model substring
@@ -103,7 +103,7 @@ pub(crate) enum Commands {
     },
     /// Spend in one session, split by the messages you sent
     Messages {
-        /// Session key from `burnlog top`, or the agent's own session ID
+        /// Session key from `burnlog top`, or the harness's own session ID
         session: String,
         #[arg(long, default_value_t = 20)]
         limit: usize,
@@ -184,7 +184,7 @@ pub(crate) enum Commands {
         #[arg(long)]
         no_refresh: bool,
     },
-    /// Inspect agent roots, unpriced models, retention settings, peers, and SQLite health
+    /// Inspect harness log folders, unpriced models, retention settings, peers, and SQLite health
     Doctor,
     /// Manage bundled/cached model pricing snapshots
     Pricing {

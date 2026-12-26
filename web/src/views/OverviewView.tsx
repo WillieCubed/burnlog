@@ -107,7 +107,7 @@ export function OverviewView({
     return (
       <div class="card empty-state">
         No indexed sessions match this filter. Click <strong>Refresh index</strong> to scan local
-        agent logs.
+        harness logs.
       </div>
     );
   }
@@ -172,7 +172,7 @@ export function OverviewView({
       <div class="two-col">
         <DailySpendChart daily={data.daily} globalSince={globalSince} onOpenDay={onOpenDay} />
         <div class="card">
-          <h2 class="panel-title">By agent</h2>
+          <h2 class="panel-title">By harness</h2>
           <div class="source-list">
             {sources.map(([name, s]) => (
               <button
