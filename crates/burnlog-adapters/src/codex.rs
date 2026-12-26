@@ -23,7 +23,7 @@ use crate::{
     open_buffered_reader,
 };
 
-pub const PARSER_VERSION: u32 = 3;
+pub const PARSER_VERSION: u32 = 4;
 
 // A forked session's log opens with its parent's history, written out in one burst.
 // The gap before the fork's own first record is the only marker every Codex version
