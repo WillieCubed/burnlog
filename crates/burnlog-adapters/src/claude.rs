@@ -471,7 +471,8 @@ fn parse_claude_usage(usage: Option<&serde_json::Value>) -> TokenCounts {
     };
     TokenCounts {
         input,
-        output: out_base,
+        // `output_tokens` already includes the thinking tokens.
+        output: out_base.saturating_sub(thinking),
         cache_read,
         cache_write_5m: cw5,
         cache_write_1h: cw1,

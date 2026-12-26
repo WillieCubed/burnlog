@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenCounts {
     pub input: u64,
+    /// Excludes `reasoning`, which is priced separately.
     pub output: u64,
     pub cache_read: u64,
     pub cache_write_5m: u64,

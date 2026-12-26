@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
 use anyhow::Result;
-use burnlog_core::{DiscoveryRoots, FileCursor, IndexStore, ParseBatch};
+use burnlog_core::{DiscoveryRoots, FileCursor, IndexStore, ParseBatch, TokenCounts};
 use burnlog_pricing::PricingResolver;
 use rayon::prelude::*;
 
@@ -219,6 +219,7 @@ fn run_indexer_with_adapters(
     let only = std::env::var("BURNLOG_ADAPTER").ok();
     let mut stats = IndexStats::default();
     let mut touched_sessions = std::collections::HashSet::new();
+    separate_reasoning_tokens(store, pricing)?;
 
     for adapter in adapters {
         if let Some(ref f) = only
@@ -299,6 +300,69 @@ fn run_indexer_with_adapters(
     }
     stats.elapsed_ms = t0.elapsed().as_millis() as u64;
     Ok(stats)
+}
+
+/// Correct turns that an earlier version stored with reasoning tokens inside `output_tokens`,
+/// which charged for them twice.
+///
+/// Claude Code deletes old transcripts, so reparsing cannot reach every affected turn. The
+/// marker commits together with the corrected rows, so the correction applies exactly once.
+fn separate_reasoning_tokens(store: &IndexStore, pricing: &PricingResolver) -> Result<()> {
+    const MARKER: &str = "output_excludes_reasoning";
+    let tx = store.conn().unchecked_transaction()?;
+    // Writing the marker first takes the write lock before any row is read.
+    let is_first_run = tx.execute(
+        "INSERT INTO schema_meta (key, value) VALUES (?1, '1') ON CONFLICT(key) DO NOTHING",
+        [MARKER],
+    )? > 0;
+    if !is_first_run {
+        return Ok(());
+    }
+    {
+        let mut select = tx.prepare(
+            "SELECT t.rowid, t.model, t.input_tokens, t.output_tokens, t.cache_read_tokens,
+                    t.cache_write_5m_tokens, t.cache_write_1h_tokens, t.reasoning_tokens,
+                    t.cost_usd
+             FROM turns t JOIN sessions s ON s.session_key = t.session_key
+             WHERE s.source IN ('claude', 'codex')
+               AND t.reasoning_tokens > 0 AND t.output_tokens >= t.reasoning_tokens",
+        )?;
+        let affected = select
+            .query_map([], |r| {
+                let count = |i| r.get::<_, i64>(i).map(|n| n.max(0) as u64);
+                let reasoning = count(7)?;
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    TokenCounts {
+                        input: count(2)?,
+                        output: count(3)? - reasoning,
+                        cache_read: count(4)?,
+                        cache_write_5m: count(5)?,
+                        cache_write_1h: count(6)?,
+                        reasoning,
+                    },
+                    r.get::<_, f64>(8)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut update = tx.prepare(
+            "UPDATE turns SET output_tokens = ?2, cost_usd = ?3, is_unpriced = ?4 WHERE rowid = ?1",
+        )?;
+        for (rowid, model, tokens, old_cost) in &affected {
+            let (cost, unpriced) = pricing.reprice_cost(model, tokens, None, Some(*old_cost));
+            update.execute((rowid, tokens.output as i64, cost, unpriced))?;
+        }
+    }
+    tx.execute(
+        "UPDATE sessions SET total_cost_usd =
+             (SELECT SUM(cost_usd) FROM turns WHERE turns.session_key = sessions.session_key)
+         WHERE source IN ('claude', 'codex')
+           AND EXISTS (SELECT 1 FROM turns WHERE turns.session_key = sessions.session_key)",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -409,6 +473,63 @@ mod tests {
                 tool_calls: Vec::new(),
                 replace_sessions: Vec::new(),
             }))
+        }
+    }
+
+    #[test]
+    fn separates_reasoning_tokens_from_stored_turns_exactly_once() {
+        let mut store = IndexStore::open_in_memory().unwrap();
+        let ctx = AdapterContext {
+            device_id: "dev".into(),
+            local_home: "/workspace".into(),
+        };
+        let mut models = BTreeMap::new();
+        models.insert(
+            "model-a".into(),
+            ModelPrice {
+                input_per_m: Some(2.0),
+                output_per_m: Some(10.0),
+                ..Default::default()
+            },
+        );
+        let pricing = PricingResolver::from_models(models);
+        let target = SourceTarget {
+            path: "/workspace/ok.jsonl".into(),
+            extra_hint: None,
+        };
+        for source in ["claude", "gemini"] {
+            let mut batch = SingleSessionAdapter
+                .parse_incremental(&target, None, &pricing, &ctx)
+                .unwrap()
+                .unwrap();
+            let key = make_session_key("dev", source, "s1");
+            batch.sessions[0].session_key = key.clone();
+            batch.sessions[0].source = source.into();
+            batch.turns[0].session_key = key;
+            batch.turns[0].tokens.output = 100;
+            batch.turns[0].tokens.reasoning = 60;
+            store.upsert_parse_batch(&batch).unwrap();
+        }
+
+        for _ in 0..2 {
+            separate_reasoning_tokens(&store, &pricing).unwrap();
+            let read = |key: &str| -> (i64, f64, f64) {
+                store
+                    .conn()
+                    .query_row(
+                        "SELECT t.output_tokens, t.cost_usd, s.total_cost_usd FROM turns t
+                         JOIN sessions s ON s.session_key = t.session_key
+                         WHERE t.session_key = ?1",
+                        [key],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .unwrap()
+            };
+            let (output, cost, total) = read("dev:claude:s1");
+            assert_eq!(output, 40);
+            assert!((cost - 0.00102).abs() < 1e-12);
+            assert_eq!(total, cost);
+            assert_eq!(read("dev:gemini:s1"), (100, 0.5, 0.5));
         }
     }
 

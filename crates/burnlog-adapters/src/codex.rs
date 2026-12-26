@@ -20,7 +20,12 @@ use crate::classify::{
 };
 use crate::{AdapterContext, SourceAdapter, SourceTarget, check_file_cursor, open_buffered_reader};
 
-pub const PARSER_VERSION: u32 = 2;
+pub const PARSER_VERSION: u32 = 3;
+
+// A forked session's log opens with its parent's history, written out in one burst.
+// The gap before the fork's own first record is the only marker every Codex version
+// leaves: `subagent_history_start_ordinal` is wrong in logs rewritten by an upgrade.
+const COPIED_HISTORY_MAX_GAP_MS: i64 = 2_000;
 
 static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -147,6 +152,8 @@ impl SourceAdapter for CodexAdapter {
         let mut response_user_prompts = 0u64;
         let mut bytes_read = 0u64;
         let mut session_key = make_session_key(&ctx.device_id, "codex", &native_id);
+        let mut seen_session_meta = false;
+        let mut copied_history_ts: Option<i64> = None;
 
         loop {
             line.clear();
@@ -203,6 +210,10 @@ impl SourceAdapter for CodexAdapter {
                 continue;
             };
             let ts = parse_timestamp_ms(obj.get("timestamp"));
+            if let Some(prev_ts) = copied_history_ts {
+                copied_history_ts = (ts - prev_ts <= COPIED_HISTORY_MAX_GAP_MS).then_some(ts);
+            }
+            let is_copied = copied_history_ts.is_some();
             if ts > 0 {
                 timestamps.push(ts);
             }
@@ -210,7 +221,18 @@ impl SourceAdapter for CodexAdapter {
             let payload = obj.get("payload").unwrap_or(&serde_json::Value::Null);
 
             match ev_type {
+                // Later `session_meta` lines describe the parent that a fork copied. Taking
+                // their ID files the fork under its parent, where the two overwrite each other.
+                "session_meta" if seen_session_meta => {}
                 "session_meta" => {
+                    seen_session_meta = true;
+                    if payload
+                        .get("forked_from_id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|id| !id.is_empty())
+                    {
+                        copied_history_ts = Some(ts);
+                    }
                     if let Some(id) = payload.get("id").and_then(|v| v.as_str())
                         && !id.is_empty()
                     {
@@ -253,6 +275,7 @@ impl SourceAdapter for CodexAdapter {
                         active_cwd = Some(norm);
                     }
                 }
+                "response_item" if is_copied => {}
                 "response_item" => {
                     let pt = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
                     match pt {
@@ -334,7 +357,9 @@ impl SourceAdapter for CodexAdapter {
                 "event_msg" => {
                     let et = payload.get("type").and_then(|v| v.as_str());
                     if et == Some("user_message") {
-                        event_user_prompts += 1;
+                        if !is_copied {
+                            event_user_prompts += 1;
+                        }
                     } else if et == Some("token_count") {
                         let info = payload.get("info").unwrap_or(&serde_json::Value::Null);
                         if let Some(m) = info.get("model").and_then(|v| v.as_str()) {
@@ -371,7 +396,7 @@ impl SourceAdapter for CodexAdapter {
                         } else {
                             last.map(read_codex_arr)
                         };
-                        if let Some(d) = delta_arr {
+                        if let Some(d) = delta_arr.filter(|_| !is_copied) {
                             let tokens = codex_arr_to_tokens(d);
                             if tokens.total() > 0 {
                                 turn_seq += 1;
@@ -403,6 +428,7 @@ impl SourceAdapter for CodexAdapter {
                         }
                     }
                 }
+                "token_usage_record" if is_copied => {}
                 "token_usage_record" => {
                     if let Some(rid) = payload.get("response_id").and_then(|v| v.as_str()) {
                         if seen_response_ids.contains(rid) {
@@ -595,7 +621,8 @@ fn codex_arr_to_tokens(a: [u64; 5]) -> TokenCounts {
     };
     TokenCounts {
         input: inp,
-        output: out,
+        // `output_tokens` already includes the reasoning tokens.
+        output: out.saturating_sub(reason),
         cache_read: cr,
         cache_write_5m: cw,
         cache_write_1h: 0,
@@ -671,7 +698,54 @@ mod tests {
         assert_eq!(batch.turns[0].tokens.cache_read, 600);
         assert_eq!(batch.turns[1].tokens.input, 200);
         assert_eq!(batch.turns[1].tokens.cache_read, 300);
-        assert_eq!(batch.turns[1].tokens.output, 50);
+        assert_eq!(batch.turns[1].tokens.output, 40);
+        assert_eq!(batch.turns[1].tokens.reasoning, 10);
+        assert!((batch.turns[1].cost_usd - 0.00096).abs() < 1e-12);
+    }
+
+    #[test]
+    fn fork_keeps_its_own_id_and_skips_history_copied_from_its_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let fp = dir
+            .path()
+            .join("rollout-fork-11111111-2222-3333-4444-888888888888.jsonl");
+        std::fs::write(
+            &fp,
+            concat!(
+                "{\"type\":\"session_meta\",\"timestamp\":\"2026-01-01T01:00:00.000Z\",\"payload\":{\"id\":\"11111111-2222-3333-4444-888888888888\",\"forked_from_id\":\"11111111-2222-3333-4444-999999999999\",\"cwd\":\"/workspace/org-a/repo-a\",\"model\":\"model-a\"}}\n",
+                "{\"type\":\"session_meta\",\"timestamp\":\"2026-01-01T01:00:00.010Z\",\"payload\":{\"id\":\"11111111-2222-3333-4444-999999999999\",\"cwd\":\"/workspace/org-a/repo-b\"}}\n",
+                "{\"type\":\"event_msg\",\"timestamp\":\"2026-01-01T01:00:00.020Z\",\"payload\":{\"type\":\"user_message\",\"message\":\"do work\"}}\n",
+                "{\"type\":\"response_item\",\"timestamp\":\"2026-01-01T01:00:00.020Z\",\"payload\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"shell\",\"arguments\":\"{}\"}}\n",
+                "{\"type\":\"event_msg\",\"timestamp\":\"2026-01-01T01:00:00.030Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":1000,\"cached_input_tokens\":0,\"output_tokens\":100}}}}\n",
+                "{\"type\":\"event_msg\",\"timestamp\":\"2026-01-01T01:00:08.000Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":1300,\"cached_input_tokens\":0,\"output_tokens\":120}}}}\n",
+                "{\"type\":\"event_msg\",\"timestamp\":\"2026-01-01T01:00:08.500Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":1400,\"cached_input_tokens\":0,\"output_tokens\":130}}}}\n"
+            ),
+        )
+        .unwrap();
+        let ctx = AdapterContext {
+            device_id: "dev".into(),
+            local_home: "/workspace".into(),
+        };
+        let batch = CodexAdapter
+            .parse_incremental(
+                &SourceTarget {
+                    path: fp,
+                    extra_hint: None,
+                },
+                None,
+                &PricingResolver::from_models(BTreeMap::new()),
+                &ctx,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            batch.sessions[0].native_id,
+            "11111111-2222-3333-4444-888888888888"
+        );
+        assert_eq!(batch.sessions[0].user_prompts, 0);
+        assert!(batch.tool_calls.is_empty());
+        let input: Vec<u64> = batch.turns.iter().map(|t| t.tokens.input).collect();
+        assert_eq!(input, [300, 100]);
     }
 
     #[test]
