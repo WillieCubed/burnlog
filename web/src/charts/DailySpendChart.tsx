@@ -1,5 +1,6 @@
 import { useMemo, useState } from "preact/hooks";
 import { DailyRow, fmtNum, fmtUsd } from "../api";
+import { useElementSize } from "../hooks/useElementSize";
 import { IconArrowRight, IconX } from "../icons";
 import {
   DAY_MS,
@@ -241,8 +242,10 @@ export function DailySpendChart({
   const maxCost = useMemo(() => Math.max(...buckets.map((b) => b.cost_usd), 0), [buckets]);
   const yScale = useMemo(() => niceUsdScale(maxCost), [maxCost]);
 
-  const W = 680;
-  const H = 216;
+  const [plotRef, { w: W, h: H }] = useElementSize<HTMLDivElement>(
+    { w: 680, h: 216 },
+    { w: 240, h: 160 },
+  );
   const padL = 48;
   const padR = 62;
   const padT = 12;
@@ -352,127 +355,129 @@ export function DailySpendChart({
         </div>
       </div>
 
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        class={activeBucket ? "daily-svg has-active" : "daily-svg"}
-        role="img"
-        aria-label="Daily spend bar chart"
-        onMouseLeave={() => setHoveredKey(null)}
-      >
-        {yScale.ticks.map((tick) => {
-          const y = yOf(tick);
-          return (
-            <g key={`y-${tick}`}>
-              <line
-                x1={padL}
-                x2={W - padR}
-                y1={y}
-                y2={y}
-                class={tick === 0 ? "svg-grid baseline" : "svg-grid"}
-              />
-              <text
-                x={padL - 8}
-                y={y + 3.5}
-                text-anchor="end"
-                class="svg-axis daily-y-tick"
-                data-grid-y={y.toFixed(1)}
+      <div class="daily-plot" ref={plotRef}>
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          class={activeBucket ? "daily-svg has-active" : "daily-svg"}
+          role="img"
+          aria-label="Daily spend bar chart"
+          onMouseLeave={() => setHoveredKey(null)}
+        >
+          {yScale.ticks.map((tick) => {
+            const y = yOf(tick);
+            return (
+              <g key={`y-${tick}`}>
+                <line
+                  x1={padL}
+                  x2={W - padR}
+                  y1={y}
+                  y2={y}
+                  class={tick === 0 ? "svg-grid baseline" : "svg-grid"}
+                />
+                <text
+                  x={padL - 8}
+                  y={y + 3.5}
+                  text-anchor="end"
+                  class="svg-axis daily-y-tick"
+                  data-grid-y={y.toFixed(1)}
+                >
+                  {fmtUsdAxis(tick)}
+                </text>
+              </g>
+            );
+          })}
+
+          {buckets.map((b, i) => {
+            const slotX = padL + i * slotW;
+            const cx = slotX + slotW / 2;
+            const barX = cx - barW / 2;
+            const rawH = yScale.ceiling > 0 ? (b.cost_usd / yScale.ceiling) * plotH : 0;
+            const barH = b.cost_usd > 0 ? Math.max(2, rawH) : 0;
+            const barY = padT + plotH - barH;
+            const isHovered = hoveredKey === b.key;
+            const isPinned = pinnedKey === b.key;
+            const isActive = isHovered || isPinned;
+            const colCls = `daily-col${isActive ? " active" : ""}${isPinned ? " pinned" : ""}`;
+            return (
+              <g
+                key={b.key}
+                class={colCls}
+                role="button"
+                tabIndex={0}
+                aria-pressed={isPinned}
+                aria-label={`${b.longLabel}: ${b.cost_usd > 0 ? `${fmtUsd(b.cost_usd)}, ${fmtNum(b.sessions)} sessions` : "No spend"}`}
+                onMouseEnter={() => setHoveredKey(b.key)}
+                onFocus={() => setHoveredKey(b.key)}
+                onBlur={() => setHoveredKey((prev) => (prev === b.key ? null : prev))}
+                onClick={() => setPinnedKey((prev) => (prev === b.key ? null : b.key))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setPinnedKey((prev) => (prev === b.key ? null : b.key));
+                  } else if (e.key === "Escape" && isPinned) {
+                    e.preventDefault();
+                    setPinnedKey(null);
+                  }
+                }}
               >
-                {fmtUsdAxis(tick)}
+                <rect
+                  class="daily-col-track"
+                  x={slotX + 1}
+                  y={padT}
+                  width={Math.max(2, slotW - 2)}
+                  height={plotH}
+                  rx={4}
+                />
+                {barH > 0 && (
+                  <rect
+                    class="daily-bar"
+                    x={barX}
+                    y={barY}
+                    width={barW}
+                    height={barH}
+                    rx={barW >= 8 ? 4 : 2}
+                  />
+                )}
+                {isPinned && (
+                  <rect
+                    class="daily-pin-dot"
+                    x={cx - Math.min(8, barW / 2)}
+                    y={padT + plotH + 2}
+                    width={Math.min(16, barW)}
+                    height={3}
+                    rx={1.5}
+                  />
+                )}
+              </g>
+            );
+          })}
+
+          {avgY !== null && (
+            <g class="daily-avg-group">
+              <line x1={padL} x2={W - padR} y1={avgY} y2={avgY} class="daily-avg-line" />
+              <text x={W - padR + 6} y={avgLabelY} text-anchor="start" class="daily-avg-label">
+                Avg {fmtAvgLabel(avgPerBucket)}
               </text>
             </g>
-          );
-        })}
+          )}
 
-        {buckets.map((b, i) => {
-          const slotX = padL + i * slotW;
-          const cx = slotX + slotW / 2;
-          const barX = cx - barW / 2;
-          const rawH = yScale.ceiling > 0 ? (b.cost_usd / yScale.ceiling) * plotH : 0;
-          const barH = b.cost_usd > 0 ? Math.max(2, rawH) : 0;
-          const barY = padT + plotH - barH;
-          const isHovered = hoveredKey === b.key;
-          const isPinned = pinnedKey === b.key;
-          const isActive = isHovered || isPinned;
-          const colCls = `daily-col${isActive ? " active" : ""}${isPinned ? " pinned" : ""}`;
-          return (
-            <g
-              key={b.key}
-              class={colCls}
-              role="button"
-              tabIndex={0}
-              aria-pressed={isPinned}
-              aria-label={`${b.longLabel}: ${b.cost_usd > 0 ? `${fmtUsd(b.cost_usd)}, ${fmtNum(b.sessions)} sessions` : "No spend"}`}
-              onMouseEnter={() => setHoveredKey(b.key)}
-              onFocus={() => setHoveredKey(b.key)}
-              onBlur={() => setHoveredKey((prev) => (prev === b.key ? null : prev))}
-              onClick={() => setPinnedKey((prev) => (prev === b.key ? null : b.key))}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  setPinnedKey((prev) => (prev === b.key ? null : b.key));
-                } else if (e.key === "Escape" && isPinned) {
-                  e.preventDefault();
-                  setPinnedKey(null);
-                }
-              }}
-            >
-              <rect
-                class="daily-col-track"
-                x={slotX + 1}
-                y={padT}
-                width={Math.max(2, slotW - 2)}
-                height={plotH}
-                rx={4}
-              />
-              {barH > 0 && (
-                <rect
-                  class="daily-bar"
-                  x={barX}
-                  y={barY}
-                  width={barW}
-                  height={barH}
-                  rx={barW >= 8 ? 4 : 2}
-                />
-              )}
-              {isPinned && (
-                <rect
-                  class="daily-pin-dot"
-                  x={cx - Math.min(8, barW / 2)}
-                  y={padT + plotH + 2}
-                  width={Math.min(16, barW)}
-                  height={3}
-                  rx={1.5}
-                />
-              )}
-            </g>
-          );
-        })}
-
-        {avgY !== null && (
-          <g class="daily-avg-group">
-            <line x1={padL} x2={W - padR} y1={avgY} y2={avgY} class="daily-avg-line" />
-            <text x={W - padR + 6} y={avgLabelY} text-anchor="start" class="daily-avg-label">
-              Avg {fmtAvgLabel(avgPerBucket)}
-            </text>
-          </g>
-        )}
-
-        {xTicks.map((t) => {
-          const cx = padL + (t.idx + 0.5) * slotW;
-          const anchor = cx < padL + 22 ? "start" : cx > W - padR - 22 ? "end" : "middle";
-          return (
-            <text
-              key={`x-${t.idx}`}
-              x={cx}
-              y={H - 6}
-              text-anchor={anchor}
-              class="svg-axis daily-x-tick"
-            >
-              {t.label}
-            </text>
-          );
-        })}
-      </svg>
+          {xTicks.map((t) => {
+            const cx = padL + (t.idx + 0.5) * slotW;
+            const anchor = cx < padL + 22 ? "start" : cx > W - padR - 22 ? "end" : "middle";
+            return (
+              <text
+                key={`x-${t.idx}`}
+                x={cx}
+                y={H - 6}
+                text-anchor={anchor}
+                class="svg-axis daily-x-tick"
+              >
+                {t.label}
+              </text>
+            );
+          })}
+        </svg>
+      </div>
     </div>
   );
 }
