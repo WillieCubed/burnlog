@@ -3,9 +3,10 @@
 mod aliases;
 mod upstream;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, Result};
 use burnlog_core::{TokenCounts, cache_dir, config_dir};
@@ -15,6 +16,13 @@ use aliases::candidate_keys;
 pub use upstream::update_pricing_cache;
 
 const BUNDLED_SNAPSHOT: &str = include_str!("../snapshots/pricing_snapshot.json");
+
+#[derive(Debug, Clone)]
+enum CachedLookup {
+    Override(Arc<str>),
+    Cache(Arc<str>),
+    Bundled(Arc<str>),
+}
 
 /// Per-million-token pricing entry with optional long-context tier and 5m/1h cache writes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -74,37 +82,66 @@ pub struct PricingOverrides {
 }
 
 /// Resolver applying precedence: `pricing.toml` -> cached update -> bundled snapshot.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PricingResolver {
     bundled: BTreeMap<String, ModelPrice>,
     cached: BTreeMap<String, ModelPrice>,
     overrides: PricingOverrides,
     snapshot_source: String,
+    lookup_cache: RwLock<HashMap<String, Option<CachedLookup>>>,
+}
+
+impl Clone for PricingResolver {
+    fn clone(&self) -> Self {
+        Self {
+            bundled: self.bundled.clone(),
+            cached: self.cached.clone(),
+            overrides: self.overrides.clone(),
+            snapshot_source: self.snapshot_source.clone(),
+            lookup_cache: RwLock::new(HashMap::new()),
+        }
+    }
 }
 
 impl PricingResolver {
     /// Load bundled snapshot plus optional cached update and `pricing.toml` overrides.
     pub fn load_default() -> Result<Self> {
+        Self::load_from_paths(&pricing_cache_path(), &pricing_overrides_path())
+    }
+
+    fn load_from_paths(cached_path: &Path, overrides_path: &Path) -> Result<Self> {
         let bundled: PricingSnapshot =
             serde_json::from_str(BUNDLED_SNAPSHOT).context("corrupt bundled pricing snapshot")?;
-        let cached_path = pricing_cache_path();
         let (cached, source) = if cached_path.is_file() {
-            match fs::read_to_string(&cached_path)
-                .ok()
-                .and_then(|s| serde_json::from_str::<PricingSnapshot>(&s).ok())
-            {
-                Some(snap) => (snap.models, format!("cache ({})", snap.source)),
-                None => (BTreeMap::new(), format!("bundled ({})", bundled.source)),
+            match fs::read_to_string(cached_path)
+                .with_context(|| format!("failed to read pricing cache {}", cached_path.display()))
+                .and_then(|s| {
+                    serde_json::from_str::<PricingSnapshot>(&s).with_context(|| {
+                        format!("failed to parse pricing cache {}", cached_path.display())
+                    })
+                }) {
+                Ok(snap) => (snap.models, format!("cache ({})", snap.source)),
+                Err(err) => {
+                    eprintln!("warning: ignoring invalid pricing cache: {err:#}");
+                    (BTreeMap::new(), format!("bundled ({})", bundled.source))
+                }
             }
         } else {
             (BTreeMap::new(), format!("bundled ({})", bundled.source))
         };
-        let overrides = load_overrides(&pricing_overrides_path());
+        let overrides = match load_overrides(overrides_path) {
+            Ok(o) => o,
+            Err(err) => {
+                eprintln!("warning: ignoring invalid pricing overrides: {err:#}");
+                PricingOverrides::default()
+            }
+        };
         Ok(Self {
             bundled: bundled.models,
             cached,
             overrides,
             snapshot_source: source,
+            lookup_cache: RwLock::new(HashMap::new()),
         })
     }
 
@@ -118,6 +155,25 @@ impl PricingResolver {
                 plans: BTreeMap::new(),
             },
             snapshot_source: "test".to_string(),
+            lookup_cache: RwLock::new(HashMap::new()),
+        }
+    }
+
+    #[cfg(test)]
+    fn from_layers(
+        bundled: BTreeMap<String, ModelPrice>,
+        cached: BTreeMap<String, ModelPrice>,
+        overrides: BTreeMap<String, ModelPrice>,
+    ) -> Self {
+        Self {
+            bundled,
+            cached,
+            overrides: PricingOverrides {
+                models: overrides,
+                plans: BTreeMap::new(),
+            },
+            snapshot_source: "test".to_string(),
+            lookup_cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -125,8 +181,15 @@ impl PricingResolver {
         &self.snapshot_source
     }
 
+    /// Count unique model keys across overrides, cached snapshot, and bundled snapshot.
     pub fn model_count(&self) -> usize {
-        self.bundled.len() + self.cached.len() + self.overrides.models.len()
+        let mut keys: HashSet<&str> = HashSet::with_capacity(
+            self.bundled.len().max(self.cached.len()) + self.overrides.models.len(),
+        );
+        keys.extend(self.bundled.keys().map(String::as_str));
+        keys.extend(self.cached.keys().map(String::as_str));
+        keys.extend(self.overrides.models.keys().map(String::as_str));
+        keys.len()
     }
 
     pub fn plan(&self, name: &str) -> Option<&PlanConfig> {
@@ -156,24 +219,55 @@ impl PricingResolver {
             .collect()
     }
 
+    fn resolve_cached(&self, hit: CachedLookup) -> Option<(&ModelPrice, &'static str)> {
+        match hit {
+            CachedLookup::Override(k) => self
+                .overrides
+                .models
+                .get(k.as_ref())
+                .map(|p| (p, "override")),
+            CachedLookup::Cache(k) => self.cached.get(k.as_ref()).map(|p| (p, "cache")),
+            CachedLookup::Bundled(k) => self.bundled.get(k.as_ref()).map(|p| (p, "bundled")),
+        }
+    }
+
     /// Look up pricing using exact match, provider-prefix stripping, and date-suffix fallback.
+    ///
+    /// Results (including misses) are memoized by raw model string so repeated turns skip
+    /// alias normalization and candidate allocation.
     pub fn lookup(&self, model: &str) -> Option<(&ModelPrice, &'static str)> {
+        if let Ok(guard) = self.lookup_cache.read()
+            && let Some(entry) = guard.get(model)
+        {
+            return entry.clone().and_then(|hit| self.resolve_cached(hit));
+        }
+
         let cleaned = model.trim().to_ascii_lowercase();
-        if cleaned.is_empty() || cleaned == "unknown" || cleaned == "<synthetic>" {
-            return None;
+        let resolved = if cleaned.is_empty() || cleaned == "unknown" || cleaned == "<synthetic>" {
+            None
+        } else {
+            let mut found = None;
+            for cand in candidate_keys(&cleaned) {
+                if self.overrides.models.contains_key(&cand) {
+                    found = Some(CachedLookup::Override(Arc::from(cand)));
+                    break;
+                }
+                if self.cached.contains_key(&cand) {
+                    found = Some(CachedLookup::Cache(Arc::from(cand)));
+                    break;
+                }
+                if self.bundled.contains_key(&cand) {
+                    found = Some(CachedLookup::Bundled(Arc::from(cand)));
+                    break;
+                }
+            }
+            found
+        };
+
+        if let Ok(mut guard) = self.lookup_cache.write() {
+            guard.insert(model.to_string(), resolved.clone());
         }
-        for cand in candidate_keys(&cleaned) {
-            if let Some(p) = self.overrides.models.get(&cand) {
-                return Some((p, "override"));
-            }
-            if let Some(p) = self.cached.get(&cand) {
-                return Some((p, "cache"));
-            }
-            if let Some(p) = self.bundled.get(&cand) {
-                return Some((p, "bundled"));
-            }
-        }
-        None
+        resolved.and_then(|hit| self.resolve_cached(hit))
     }
 
     /// Compute USD cost for a turn, applying long-context tiers and 5m/1h cache-write rates.
@@ -203,7 +297,7 @@ impl PricingResolver {
                 .or(price.cache_read_per_m)
                 .unwrap_or(r_in * 0.1)
         } else {
-            price.cache_read_per_m.unwrap_or(0.0)
+            price.cache_read_per_m.unwrap_or(r_in * 0.1)
         };
         let r_cw5 = if above_tier {
             price
@@ -231,6 +325,23 @@ impl PricingResolver {
             + tokens.reasoning as f64 * r_reason)
             / 1_000_000.0;
         Some(usd)
+    }
+
+    /// Recompute `(cost_usd, is_unpriced)` for an existing turn using current pricing rules.
+    ///
+    /// Returns `(usd, false)` when a price matches, or preserves `(fallback_cost_usd, true)`
+    /// (defaulting to `0.0`) when the model remains unpriced.
+    pub fn reprice_cost(
+        &self,
+        model: &str,
+        tokens: &TokenCounts,
+        context_window_hint: Option<u64>,
+        fallback_cost_usd: Option<f64>,
+    ) -> (f64, bool) {
+        match self.cost(model, tokens, context_window_hint) {
+            Some(usd) => (usd, false),
+            None => (fallback_cost_usd.unwrap_or(0.0), true),
+        }
     }
 
     /// Split a turn's cost into `(context_carry_usd, generation_usd)` using the same pricing rules.
@@ -266,14 +377,15 @@ pub fn pricing_overrides_path() -> PathBuf {
     config_dir().join("pricing.toml")
 }
 
-fn load_overrides(path: &Path) -> PricingOverrides {
+/// Load a `pricing.toml` override file, returning an empty default only when absent.
+pub fn load_overrides(path: &Path) -> Result<PricingOverrides> {
     if !path.is_file() {
-        return PricingOverrides::default();
+        return Ok(PricingOverrides::default());
     }
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| toml::from_str(&s).ok())
-        .unwrap_or_default()
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("failed to read pricing overrides {}", path.display()))?;
+    toml::from_str(&raw)
+        .with_context(|| format!("failed to parse pricing overrides {}", path.display()))
 }
 
 #[cfg(test)]
@@ -365,5 +477,138 @@ mod tests {
         assert!(resolver.lookup("gemini-4-codename").is_some());
         assert!(resolver.lookup("gemini-codename-n").is_some());
         assert!(resolver.lookup("gemini-4-codename-control").is_some());
+    }
+
+    #[test]
+    fn model_count_deduplicates_overlapping_layers() {
+        let price = ModelPrice {
+            input_per_m: Some(1.0),
+            output_per_m: Some(2.0),
+            ..Default::default()
+        };
+        let mut bundled = BTreeMap::new();
+        bundled.insert("shared".into(), price.clone());
+        bundled.insert("only-bundled".into(), price.clone());
+
+        let mut cached = BTreeMap::new();
+        cached.insert("shared".into(), price.clone());
+        cached.insert("only-cached".into(), price.clone());
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert("shared".into(), price.clone());
+        overrides.insert("only-cached".into(), price.clone());
+        overrides.insert("only-override".into(), price);
+
+        let resolver = PricingResolver::from_layers(bundled, cached, overrides);
+        assert_eq!(resolver.model_count(), 4);
+    }
+
+    #[test]
+    fn lookup_is_memoized_and_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<PricingResolver>();
+
+        let mut models = BTreeMap::new();
+        models.insert(
+            "model-alpha".into(),
+            ModelPrice {
+                input_per_m: Some(4.0),
+                output_per_m: Some(8.0),
+                ..Default::default()
+            },
+        );
+        let resolver = PricingResolver::from_models(models);
+        assert_eq!(resolver.lookup_cache.read().unwrap().len(), 0);
+
+        let first = resolver.lookup("anthropic/model-alpha-20260101").unwrap();
+        assert_eq!(first.1, "override");
+        assert_eq!(first.0.input_per_m, Some(4.0));
+        assert_eq!(resolver.lookup_cache.read().unwrap().len(), 1);
+
+        let second = resolver.lookup("anthropic/model-alpha-20260101").unwrap();
+        assert_eq!(second.1, "override");
+        assert_eq!(second.0.output_per_m, Some(8.0));
+        assert_eq!(resolver.lookup_cache.read().unwrap().len(), 1);
+
+        assert!(resolver.lookup("missing-model").is_none());
+        assert_eq!(resolver.lookup_cache.read().unwrap().len(), 2);
+        assert!(resolver.lookup("missing-model").is_none());
+        assert_eq!(resolver.lookup_cache.read().unwrap().len(), 2);
+
+        // Clone stays usable and preserves lookup behavior.
+        let cloned = resolver.clone();
+        assert!(cloned.lookup("anthropic/model-alpha-20260101").is_some());
+    }
+
+    #[test]
+    fn cache_read_fallback_consistent_and_reprice_helper_works() {
+        let mut models = BTreeMap::new();
+        models.insert(
+            "tier-model".into(),
+            ModelPrice {
+                input_per_m: Some(2.0),
+                output_per_m: Some(10.0),
+                tier_at: Some(100_000),
+                tier_in: Some(4.0),
+                tier_out: Some(20.0),
+                ..Default::default()
+            },
+        );
+        let resolver = PricingResolver::from_models(models);
+
+        let below = TokenCounts {
+            cache_read: 50_000,
+            ..Default::default()
+        };
+        // Below tier: cache_read falls back to r_in * 0.1 = 0.2 per M.
+        let cost_below = resolver.cost("tier-model", &below, None).unwrap();
+        assert!((cost_below - (50_000.0 * 0.2 / 1_000_000.0)).abs() < 1e-12);
+
+        let above = TokenCounts {
+            input: 120_000,
+            cache_read: 50_000,
+            ..Default::default()
+        };
+        // Above tier: cache_read falls back to tier_in * 0.1 = 0.4 per M.
+        let cost_above = resolver.cost("tier-model", &above, None).unwrap();
+        let expected_above = (120_000.0 * 4.0 + 50_000.0 * 0.4) / 1_000_000.0;
+        assert!((cost_above - expected_above).abs() < 1e-12);
+
+        assert_eq!(
+            resolver.reprice_cost("tier-model", &below, None, Some(9.9)),
+            (cost_below, false)
+        );
+        assert_eq!(
+            resolver.reprice_cost("unpriced-model", &below, None, Some(1.25)),
+            (1.25, true)
+        );
+        assert_eq!(
+            resolver.reprice_cost("unpriced-model", &below, None, None),
+            (0.0, true)
+        );
+    }
+
+    #[test]
+    fn load_overrides_errors_on_malformed_toml_and_default_warns_safely() {
+        let dir = std::env::temp_dir().join(format!("burnlog-pricing-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let bad_toml = dir.join("pricing.toml");
+        fs::write(&bad_toml, "[models.bad\nin = nope").unwrap();
+
+        let err = load_overrides(&bad_toml).unwrap_err();
+        assert!(format!("{err:#}").contains("failed to parse pricing overrides"));
+
+        let missing = dir.join("does-not-exist.toml");
+        let empty = load_overrides(&missing).unwrap();
+        assert!(empty.models.is_empty());
+
+        let bad_cache = dir.join("pricing.json");
+        fs::write(&bad_cache, "{not valid json").unwrap();
+        let resolver = PricingResolver::load_from_paths(&bad_cache, &bad_toml).unwrap();
+        assert!(resolver.model_count() > 1000);
+        assert!(resolver.snapshot_source().starts_with("bundled ("));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
