@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { DailyRow, fmtNum, fmtTok, fmtUsd } from "./api";
 import { IconArrowRight, IconX } from "./icons";
 import { RichTooltip, splitScopedLabel } from "./ui";
@@ -943,16 +943,46 @@ function clipIdFor(index: number): string {
 export function TreemapChart({
   nodes,
   hoveredKey,
+  immersive = false,
+  zoomKey,
   onHover,
   onSelect,
 }: {
   nodes: TreemapNode[];
   hoveredKey: string | null;
+  immersive?: boolean;
+  zoomKey?: string;
   onHover: (node: TreemapNode | null) => void;
   onSelect: (node: TreemapNode) => void;
 }) {
-  const W = 1000;
-  const H = 360;
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState<{ w: number; h: number }>({ w: 1360, h: 740 });
+
+  useEffect(() => {
+    if (!immersive) return;
+    const el = wrapRef.current;
+    if (!el) return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setSize({
+          w: Math.max(320, Math.round(rect.width)),
+          h: Math.max(240, Math.round(rect.height)),
+        });
+      }
+    };
+    update();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [immersive]);
+
+  const W = immersive ? size.w : 1000;
+  const H = immersive ? size.h : 360;
 
   const { elements, clips } = useMemo(() => {
     const clipDefs: { id: string; x: number; y: number; w: number; h: number }[] = [];
@@ -986,10 +1016,14 @@ export function TreemapChart({
       if (rw < 3 || rh < 3) return null;
 
       const children = node.children ?? [];
+      const minW0 = immersive ? 96 : 116;
+      const minH0 = immersive ? 64 : 76;
+      const minW1 = immersive ? 112 : 136;
+      const minH1 = immersive ? 72 : 88;
       const canNest =
         children.length > 0 &&
-        ((depth === 0 && rw >= 116 && rh >= 76) ||
-          (depth === 1 && rw >= 136 && rh >= 88 && children.length >= 2));
+        ((depth === 0 && rw >= minW0 && rh >= minH0) ||
+          (depth === 1 && rw >= minW1 && rh >= minH1 && children.length >= 2));
 
       const exact = isExactActive(node.key);
       const inBranch = isInHoveredBranch(node.key);
@@ -1086,7 +1120,7 @@ export function TreemapChart({
 
       const leafRadius = depth === 0 ? 10 : depth === 1 ? 7 : 5;
       const fillOpacity = siblingRank === 0 ? 1 : siblingRank === 1 ? 0.9 : 0.82;
-      const showFull = rw >= 104 && rh >= 44;
+      const showFull = immersive ? rw >= 92 && rh >= 40 : rw >= 104 && rh >= 44;
       const showCompact = !showFull && rw >= 54 && rh >= 24;
       const maxChars = Math.max(4, Math.floor((rw - 16) / 6.7));
       const leafClip = showFull || showCompact ? nextClip(rx + 4, ry + 2, rw - 8, rh - 4) : null;
@@ -1149,12 +1183,16 @@ export function TreemapChart({
     });
 
     return { elements: rendered, clips: clipDefs };
-  }, [nodes, hoveredKey]);
+  }, [nodes, hoveredKey, W, H, immersive]);
 
   if (nodes.length === 0) return null;
 
   return (
-    <div class="treemap-wrap" onMouseLeave={() => onHover(null)}>
+    <div
+      ref={wrapRef}
+      class={immersive ? "treemap-wrap immersive" : "treemap-wrap"}
+      onMouseLeave={() => onHover(null)}
+    >
       <svg
         viewBox={`0 0 ${W} ${H}`}
         class="treemap-svg"
@@ -1168,7 +1206,9 @@ export function TreemapChart({
             </clipPath>
           ))}
         </defs>
-        {elements}
+        <g key={zoomKey ?? "root"} class="treemap-stage">
+          {elements}
+        </g>
       </svg>
     </div>
   );
