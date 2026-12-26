@@ -77,6 +77,14 @@ export interface SessionRow {
   cost_usd: number;
 }
 
+export interface SessionsPageResp {
+  total: number;
+  offset: number;
+  limit: number;
+  has_more: boolean;
+  rows: SessionRow[];
+}
+
 export interface SessionDetailResp {
   session_key: string;
   turns: {

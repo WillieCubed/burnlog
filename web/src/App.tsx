@@ -8,6 +8,7 @@ import {
   RoiResp,
   SessionDetailResp,
   SessionRow,
+  SessionsPageResp,
   SummaryResp,
   ToolsResp,
   fmtBytes,
@@ -163,6 +164,13 @@ export function App() {
     repo: ProjectsResp;
   } | null>(null);
   const [sessions, setSessions] = useState<SessionRow[]>([]);
+  const [sessionsTotal, setSessionsTotal] = useState(0);
+  const [sessionsHasMore, setSessionsHasMore] = useState(false);
+  const [sessionsLoadingMore, setSessionsLoadingMore] = useState(false);
+  const [sessionOrg, setSessionOrg] = useState("");
+  const [sessionSort, setSessionSort] = useState<SessionSortKey>("cost");
+  const [sessionDir, setSessionDir] = useState<SortDir>("desc");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [detail, setDetail] = useState<SessionDetailResp | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -191,6 +199,53 @@ export function App() {
       for (const o of orgsResp.rows) next.set(o.key, formatSlugName(o.label));
       return next;
     });
+  }
+
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!trimmed) {
+      setDebouncedSearch("");
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedSearch(trimmed), 220);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  function buildSessionsUrl(offset: number, qOverride?: string): string {
+    const p = new URLSearchParams();
+    if (source) p.set("source", source);
+    if (since) p.set("since", since);
+    if (until) p.set("until", until);
+    if (sessionOrg) p.set("org", sessionOrg);
+    const qVal = qOverride !== undefined ? qOverride : debouncedSearch;
+    if (qVal) p.set("q", qVal);
+    p.set("sort", sessionSort);
+    p.set("dir", sessionDir);
+    p.set("offset", String(offset));
+    p.set("limit", "50");
+    return `/api/v1/sessions?${p.toString()}`;
+  }
+
+  async function loadMoreSessions() {
+    if (sessionsLoadingMore || !sessionsHasMore) return;
+    setSessionsLoadingMore(true);
+    const reqId = reqIdRef.current;
+    try {
+      const page = await getJson<SessionsPageResp>(buildSessionsUrl(sessions.length));
+      if (reqId === reqIdRef.current) {
+        setSessions((prev) => {
+          const seen = new Set(prev.map((r) => r.session_key));
+          const extra = page.rows.filter((r) => !seen.has(r.session_key));
+          return [...prev, ...extra];
+        });
+        setSessionsTotal(page.total);
+        setSessionsHasMore(page.has_more);
+      }
+    } catch (e) {
+      if (reqId === reqIdRef.current) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (reqId === reqIdRef.current) setSessionsLoadingMore(false);
+    }
   }
 
   async function loadTab(active: Tab, force = false) {
@@ -231,14 +286,16 @@ export function App() {
         }
       } else if (active === "sessions") {
         const sep = qs ? "&" : "?";
-        const [res, orgs] = await Promise.all([
-          getJson<SessionRow[]>(`/api/v1/sessions${qs}${sep}limit=80`),
+        const [page, orgs] = await Promise.all([
+          getJson<SessionsPageResp>(buildSessionsUrl(0)),
           orgLabels.size === 0
             ? getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=org`)
             : Promise.resolve(null),
         ]);
         if (reqId === reqIdRef.current) {
-          setSessions(res);
+          setSessions(page.rows);
+          setSessionsTotal(page.total);
+          setSessionsHasMore(page.has_more);
           if (orgs) recordOrgLabels(orgs);
         }
       } else if (active === "bloat") {
@@ -276,7 +333,7 @@ export function App() {
 
   useEffect(() => {
     void loadTab(tab);
-  }, [tab, qs, level]);
+  }, [tab, qs, level, sessionOrg, debouncedSearch, sessionSort, sessionDir]);
 
   async function handleRefresh() {
     setRefreshing(true);
@@ -432,6 +489,8 @@ export function App() {
   function jumpToSessions(query: string, sinceDate?: string, untilDate?: string) {
     setSpendMapImmersive(false);
     setSearch(query);
+    setDebouncedSearch(query.trim());
+    setSessionOrg("");
     if (sinceDate !== undefined) setSince(sinceDate);
     if (untilDate !== undefined) setUntil(untilDate);
     setDetailExpanded(false);
@@ -451,24 +510,14 @@ export function App() {
     return null;
   }, [since, until]);
 
-  const filteredSessions = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    if (!needle) return sessions;
-    return sessions.filter((s) =>
-      `${s.org} ${s.product} ${s.repo} ${s.source} ${s.cwd ?? ""} ${s.session_key}`
-        .toLowerCase()
-        .includes(needle),
-    );
-  }, [sessions, search]);
-
   useEffect(() => {
     if (tab !== "sessions" || loading || paneDismissed || detailExpanded) return;
-    if (filteredSessions.length === 0) return;
-    const stillVisible = selectedKey && filteredSessions.some((s) => s.session_key === selectedKey);
+    if (sessions.length === 0) return;
+    const stillVisible = selectedKey && sessions.some((s) => s.session_key === selectedKey);
     if (!stillVisible) {
-      void loadSessionDetail(filteredSessions[0].session_key);
+      void loadSessionDetail(sessions[0].session_key);
     }
-  }, [tab, loading, paneDismissed, detailExpanded, filteredSessions, selectedKey]);
+  }, [tab, loading, paneDismissed, detailExpanded, sessions, selectedKey]);
 
   const selectedSessionRow = useMemo(
     () => sessions.find((s) => s.session_key === selectedKey) ?? null,
@@ -599,16 +648,45 @@ export function App() {
               </select>
             )}
             {tab === "sessions" && (
-              <div class="search-wrap">
-                <IconSearch size={15} class="search-icon" />
-                <input
-                  type="search"
-                  aria-label="Filter sessions"
-                  placeholder="Filter sessions…"
-                  value={search}
-                  onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
-                />
-              </div>
+              <>
+                {orgLabels.size > 0 && (
+                  <select
+                    aria-label="Filter by organization"
+                    value={sessionOrg}
+                    onChange={(e) => setSessionOrg((e.target as HTMLSelectElement).value)}
+                  >
+                    <option value="">All orgs</option>
+                    {Array.from(orgLabels.entries()).map(([key, label]) => (
+                      <option key={key} value={key}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <div class="search-wrap">
+                  <IconSearch size={15} class="search-icon" />
+                  <input
+                    type="search"
+                    aria-label="Filter sessions"
+                    placeholder="Filter sessions…"
+                    value={search}
+                    onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      class="search-clear"
+                      aria-label="Clear search"
+                      onClick={() => {
+                        setSearch("");
+                        setDebouncedSearch("");
+                      }}
+                    >
+                      <IconX size={13} />
+                    </button>
+                  )}
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -696,7 +774,12 @@ export function App() {
         )}
         {tab === "sessions" && !loading && (
           <SessionsView
-            rows={filteredSessions}
+            rows={sessions}
+            total={sessionsTotal}
+            hasMore={sessionsHasMore}
+            loadingMore={sessionsLoadingMore}
+            sortKey={sessionSort}
+            sortDir={sessionDir}
             orgLabels={orgLabels}
             selectedKey={selectedKey}
             selectedRow={selectedSessionRow}
@@ -704,6 +787,13 @@ export function App() {
             detailLoading={detailLoading}
             expanded={detailExpanded}
             paneDismissed={paneDismissed}
+            onChangeSort={(k, d) => {
+              setSessionSort(k);
+              setSessionDir(d);
+            }}
+            onLoadMore={() => {
+              void loadMoreSessions();
+            }}
             onSelect={(key) => selectSession(key)}
             onExpand={(key) => expandSession(key)}
             onDock={dockSession}
@@ -1436,10 +1526,24 @@ function ProjectsView({
   );
 }
 
-type SessionSortKey = "project" | "source" | "duration_active_ms" | "cost_usd";
+type SessionSortKey = "cost" | "recent" | "active" | "agent" | "project";
+
+function fmtSessionDate(ms: number): string {
+  if (!(ms > 0)) return "";
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return fmtShortDate(`${y}-${m}-${day}`);
+}
 
 function SessionsView({
   rows,
+  total,
+  hasMore,
+  loadingMore,
+  sortKey,
+  sortDir,
   orgLabels,
   selectedKey,
   selectedRow,
@@ -1447,6 +1551,8 @@ function SessionsView({
   detailLoading,
   expanded,
   paneDismissed,
+  onChangeSort,
+  onLoadMore,
   onSelect,
   onExpand,
   onDock,
@@ -1454,6 +1560,11 @@ function SessionsView({
   onFilterSource,
 }: {
   rows: SessionRow[];
+  total: number;
+  hasMore: boolean;
+  loadingMore: boolean;
+  sortKey: SessionSortKey;
+  sortDir: SortDir;
   orgLabels: Map<string, string>;
   selectedKey: string | null;
   selectedRow: SessionRow | null;
@@ -1461,36 +1572,59 @@ function SessionsView({
   detailLoading: boolean;
   expanded: boolean;
   paneDismissed: boolean;
+  onChangeSort: (key: SessionSortKey, dir: SortDir) => void;
+  onLoadMore: () => void;
   onSelect: (k: string) => void;
   onExpand: (k: string) => void;
   onDock: () => void;
   onDismissPane: () => void;
   onFilterSource: (source: string) => void;
 }) {
-  const [sortKey, setSortKey] = useState<SessionSortKey>("cost_usd");
-  const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const [showBackTop, setShowBackTop] = useState(false);
 
   const handleSort = (col: SessionSortKey) => {
     const [k, d] = toggleSort(
       sortKey,
       sortDir,
       col,
-      col === "project" || col === "source" ? "asc" : "desc",
+      col === "project" || col === "agent" ? "asc" : "desc",
     );
-    setSortKey(k);
-    setSortDir(d);
+    onChangeSort(k, d);
   };
 
-  const sorted = useMemo(() => {
-    const mul = sortDir === "asc" ? 1 : -1;
-    return [...rows].sort((a, b) => {
-      if (sortKey === "project") {
-        return `${a.org}/${a.product}`.localeCompare(`${b.org}/${b.product}`) * mul;
-      }
-      if (sortKey === "source") return a.source.localeCompare(b.source) * mul;
-      return (a[sortKey] - b[sortKey]) * mul;
-    });
-  }, [rows, sortKey, sortDir]);
+  useEffect(() => {
+    if (paneDismissed || expanded || !hasMore) return;
+    const root = listRef.current;
+    const sentinel = sentinelRef.current;
+    if (!root || !sentinel || typeof IntersectionObserver === "undefined") return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) onLoadMore();
+      },
+      { root, rootMargin: "160px" },
+    );
+    obs.observe(sentinel);
+    return () => obs.disconnect();
+  }, [paneDismissed, expanded, hasMore, rows.length]);
+
+  const handleListKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    if (rows.length === 0) return;
+    const idx = rows.findIndex((r) => r.session_key === selectedKey);
+    const nextIdx =
+      e.key === "ArrowDown"
+        ? Math.min(rows.length - 1, idx < 0 ? 0 : idx + 1)
+        : Math.max(0, idx < 0 ? 0 : idx - 1);
+    if (nextIdx !== idx) {
+      e.preventDefault();
+      const target = rows[nextIdx];
+      onSelect(target.session_key);
+      const btn = listRef.current?.querySelectorAll<HTMLButtonElement>(".session-item")[nextIdx];
+      btn?.scrollIntoView({ block: "nearest" });
+    }
+  };
 
   if (expanded && (detail || detailLoading)) {
     return (
@@ -1523,13 +1657,18 @@ function SessionsView({
   }
 
   if (rows.length === 0) {
-    return <div class="card empty-state">No sessions match this search.</div>;
+    return <div class="card empty-state">No sessions match this filter.</div>;
   }
+
+  const remaining = Math.max(0, total - rows.length);
 
   if (paneDismissed) {
     return (
       <div class="card">
-        <h2 class="panel-title">Sessions</h2>
+        <div class="panel-head">
+          <h2 class="panel-title">Sessions</h2>
+          <span class="panel-meta">{fmtNum(total)} total</span>
+        </div>
         <div class="table-wrap">
           <table>
             <thead>
@@ -1543,15 +1682,22 @@ function SessionsView({
                 />
                 <SortHeader
                   label="Agent"
-                  col="source"
+                  col="agent"
                   sortKey={sortKey}
                   sortDir={sortDir}
                   onSort={handleSort}
                 />
                 <th>Device</th>
                 <SortHeader
+                  label="Date"
+                  col="recent"
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  onSort={handleSort}
+                />
+                <SortHeader
                   label="Active"
-                  col="duration_active_ms"
+                  col="active"
                   sortKey={sortKey}
                   sortDir={sortDir}
                   align="num"
@@ -1559,7 +1705,7 @@ function SessionsView({
                 />
                 <SortHeader
                   label="Spend"
-                  col="cost_usd"
+                  col="cost"
                   sortKey={sortKey}
                   sortDir={sortDir}
                   align="num"
@@ -1568,7 +1714,7 @@ function SessionsView({
               </tr>
             </thead>
             <tbody>
-              {sorted.map((s) => (
+              {rows.map((s) => (
                 <tr
                   class="clickable"
                   key={s.session_key}
@@ -1600,6 +1746,7 @@ function SessionsView({
                     </button>
                   </td>
                   <td class="muted">{s.device_id}</td>
+                  <td class="muted">{fmtSessionDate(s.started_at_ms)}</td>
                   <td class="num">{fmtNum(s.duration_active_ms / 3_600_000, 1)}h</td>
                   <td class="num">{fmtUsd(s.cost_usd)}</td>
                 </tr>
@@ -1607,6 +1754,21 @@ function SessionsView({
             </tbody>
           </table>
         </div>
+        {hasMore && (
+          <div class="table-footer">
+            <span>
+              Showing {fmtNum(rows.length)} of {fmtNum(total)}
+            </span>
+            <button
+              type="button"
+              class="btn btn-compact"
+              disabled={loadingMore}
+              onClick={onLoadMore}
+            >
+              {loadingMore ? "Loading…" : `Load more (${fmtNum(remaining)} remaining)`}
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -1615,26 +1777,34 @@ function SessionsView({
     <div class="list-detail">
       <aside class="session-list-pane" aria-label="Session list">
         <div class="pane-list-head">
-          <span class="pane-count">{fmtNum(sorted.length)} sessions</span>
+          <span class="pane-count">
+            {fmtNum(total)} {total === 1 ? "session" : "sessions"}
+          </span>
           <select
             class="pane-sort"
             aria-label="Sort sessions"
             value={sortKey}
             onChange={(e) => {
               const next = (e.target as HTMLSelectElement).value as SessionSortKey;
-              setSortKey(next);
-              setSortDir(next === "project" || next === "source" ? "asc" : "desc");
+              onChangeSort(next, next === "project" || next === "agent" ? "asc" : "desc");
             }}
           >
-            <option value="cost_usd">Sort: Spend</option>
-            <option value="duration_active_ms">Sort: Active</option>
-            <option value="source">Sort: Agent</option>
+            <option value="cost">Sort: Spend</option>
+            <option value="recent">Sort: Recent</option>
+            <option value="active">Sort: Active</option>
+            <option value="agent">Sort: Agent</option>
             <option value="project">Sort: Project</option>
           </select>
         </div>
-        <div class="session-list-items">
-          {sorted.map((s) => {
+        <div
+          ref={listRef}
+          class="session-list-items"
+          onScroll={(e) => setShowBackTop((e.currentTarget as HTMLDivElement).scrollTop > 320)}
+          onKeyDown={handleListKeyDown}
+        >
+          {rows.map((s) => {
             const active = selectedKey === s.session_key;
+            const dateLabel = fmtSessionDate(s.started_at_ms);
             return (
               <button
                 type="button"
@@ -1659,12 +1829,55 @@ function SessionsView({
                     {formatAgent(s.source)}
                   </span>
                   <span>
-                    {s.device_id} · {fmtNum(s.duration_active_ms / 3_600_000, 1)}h
+                    {s.device_id}
+                    {dateLabel ? ` · ${dateLabel}` : ""} ·{" "}
+                    {fmtNum(s.duration_active_ms / 3_600_000, 1)}h
                   </span>
                 </div>
               </button>
             );
           })}
+          {hasMore && (
+            <div class="list-footer">
+              <div ref={sentinelRef} class="scroll-sentinel" aria-hidden="true" />
+              <div class="list-footer-row">
+                <span>
+                  Showing {fmtNum(rows.length)} of {fmtNum(total)}
+                </span>
+                {showBackTop && (
+                  <button
+                    type="button"
+                    class="chip"
+                    onClick={() => listRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+                  >
+                    Top
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                class="btn list-load-more"
+                disabled={loadingMore}
+                onClick={onLoadMore}
+              >
+                {loadingMore ? "Loading…" : `Load more (${fmtNum(remaining)} remaining)`}
+              </button>
+            </div>
+          )}
+          {!hasMore && rows.length > 15 && showBackTop && (
+            <div class="list-footer">
+              <div class="list-footer-row">
+                <span>All {fmtNum(total)} loaded</span>
+                <button
+                  type="button"
+                  class="chip"
+                  onClick={() => listRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+                >
+                  Top
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </aside>
 

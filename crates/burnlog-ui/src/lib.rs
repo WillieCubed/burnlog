@@ -12,8 +12,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use burnlog_adapters::{AdapterContext, run_indexer};
 use burnlog_analytics::{
-    QueryFilter, query_audit, query_bloat, query_hours, query_report, query_roi, query_rollup,
-    query_tools, query_top,
+    QueryFilter, SessionsQuery, query_audit, query_bloat, query_hours, query_report, query_roi,
+    query_rollup, query_sessions_page, query_tools,
 };
 use burnlog_attribution::ManifestResolver;
 use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, ProjectsManifest};
@@ -38,6 +38,11 @@ pub struct ApiFilter {
     pub device: Option<String>,
     pub source: Option<String>,
     pub level: Option<String>,
+    pub org: Option<String>,
+    pub q: Option<String>,
+    pub sort: Option<String>,
+    pub dir: Option<String>,
+    pub offset: Option<usize>,
     pub limit: Option<usize>,
     pub with_prs: Option<bool>,
 }
@@ -199,7 +204,15 @@ async fn api_sessions(State(state): State<Arc<AppState>>, Query(q): Query<ApiFil
     match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let store = open_ro(&state)?;
         let resolver = load_resolver(&state);
-        query_top(&store, &resolver, &q.to_query(), q.limit.unwrap_or(50))
+        let params = SessionsQuery {
+            org: q.org.clone(),
+            q: q.q.clone(),
+            sort: q.sort.clone().unwrap_or_else(|| "cost".to_string()),
+            dir: q.dir.clone().unwrap_or_else(|| "desc".to_string()),
+            offset: q.offset.unwrap_or(0),
+            limit: q.limit.unwrap_or(50),
+        };
+        query_sessions_page(&store, &resolver, &q.to_query(), &params)
     })
     .await
     {
