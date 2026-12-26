@@ -138,17 +138,6 @@ export function SessionDetailPane({
             <h2 class="panel-title">
               {detail.title ?? (sessionRow ? formatSlugName(sessionRow.product) : "Session")}
             </h2>
-            <div class="session-meta-row">
-              {sessionRow && detail.title && <span>{formatSlugName(sessionRow.product)}</span>}
-              {sessionRow && (
-                <span>{orgLabels.get(sessionRow.org) ?? formatSlugName(sessionRow.org)}</span>
-              )}
-              {sessionRow && <span class="badge">{formatAgent(sessionRow.source)}</span>}
-              {sessionRow && <span>{sessionRow.device_id}</span>}
-              <span class="badge mono" title={detail.session_key}>
-                {shortSessionId(detail.session_key)}
-              </span>
-            </div>
           </div>
           {!expanded && (
             <div class="detail-header-actions">
@@ -172,6 +161,25 @@ export function SessionDetailPane({
               </button>
             </div>
           )}
+        </div>
+        <div class="session-meta-row">
+          {sessionRow && (
+            <span class="session-meta-group">
+              {[
+                orgLabels.get(sessionRow.org) ?? formatSlugName(sessionRow.org),
+                detail.title ? formatSlugName(sessionRow.product) : null,
+              ]
+                .filter(Boolean)
+                .join(" / ")}
+            </span>
+          )}
+          <span class="session-meta-group">
+            {sessionRow && <span class="badge">{formatAgent(sessionRow.source)}</span>}
+            {sessionRow && <span>{sessionRow.device_id}</span>}
+            <span class="badge mono" title={detail.session_key}>
+              {shortSessionId(detail.session_key)}
+            </span>
+          </span>
         </div>
 
         <div class="detail-metrics-row">

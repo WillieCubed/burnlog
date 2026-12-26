@@ -1,4 +1,5 @@
 .topbar {
+  container-type: inline-size;
   position: sticky;
   top: 0;
   z-index: 20;
@@ -37,13 +38,13 @@
   margin: 0 auto;
   padding: 14px var(--wc-space-group);
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--wc-space-stack);
 }
 
 .shell {
+  container: shell / inline-size;
   max-width: 1200px;
   margin: 0 auto;
   padding: var(--wc-space-section) var(--wc-space-group) 64px;
@@ -67,8 +68,11 @@
 
 .nav {
   display: flex;
-  flex-wrap: wrap;
   gap: var(--wc-space-related);
+}
+
+.menu-btn {
+  display: none;
 }
 
 .nav button {
@@ -102,6 +106,58 @@
   color: var(--wc-on-primary-container);
 }
 
+/* The tabs stop fitting on one line, so they become a menu under one button. */
+@container (max-width: 60rem) {
+  .topbar-inner .brand {
+    margin-right: auto;
+  }
+
+  .nav-wrap {
+    position: relative;
+    order: 1;
+  }
+
+  .menu-btn {
+    display: inline-flex;
+    padding: 9px;
+  }
+
+  .nav {
+    display: none;
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 15rem;
+    padding: 8px;
+    background: var(--wc-panel);
+    border: 1px solid var(--wc-outline-variant);
+    border-radius: 20px;
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--wc-on-surface) 14%, transparent);
+  }
+
+  .nav.is-open {
+    display: flex;
+  }
+
+  .nav button {
+    gap: 12px;
+    min-height: 44px;
+    white-space: nowrap;
+  }
+}
+
+@container (max-width: 40rem) {
+  .topbar-inner .btn-label {
+    display: none;
+  }
+
+  .topbar-inner .actions .btn {
+    padding: 11px;
+  }
+}
+
 .actions {
   display: flex;
   align-items: center;
@@ -119,11 +175,6 @@
   left: 11px;
   color: var(--wc-on-surface-variant);
   pointer-events: none;
-}
-
-.filters .search-wrap input {
-  padding-left: 34px;
-  padding-right: 30px;
 }
 
 .search-clear {
@@ -149,7 +200,6 @@
 
 .view-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--wc-space-stack);
@@ -171,7 +221,7 @@
 }
 
 .view-title {
-  margin: 0;
+  margin: 0 auto 0 0;
   font-size: var(--wc-text-headline-small);
   line-height: 32px;
   font-weight: 600;
@@ -180,12 +230,31 @@
 
 .filters {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--wc-space-inline);
   margin: 0;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
+.filters > * {
+  flex: none;
+}
+
+@container shell (max-width: 56rem) {
+  .view-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .view-head .filters {
+    margin-inline: calc(-1 * var(--wc-space-group));
+    padding-inline: var(--wc-space-group);
+  }
+}
+
+.view-search input,
 .filters input,
 .filters select {
   font: inherit;
@@ -211,6 +280,13 @@
   cursor: pointer;
 }
 
+.view-search input {
+  width: 100%;
+  padding-left: 34px;
+  padding-right: 30px;
+}
+
+.view-search input:hover,
 .filters input:hover,
 .filters select:hover {
   border-color: var(--wc-outline-variant);
@@ -268,7 +344,6 @@
 
 .spend-map-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -279,9 +354,51 @@
 .spend-map-bar-left,
 .spend-map-bar-right {
   display: inline-flex;
-  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 10px;
+}
+
+.spend-map-bar .segmented,
+.spend-map-bar .btn {
+  flex: none;
+}
+
+/* The readout moves to its own row, and Exit alone closes the map. */
+@container shell (max-width: 64rem) {
+  .spend-map-bar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .spend-map-bar-left,
+  .spend-map-bar-right {
+    display: contents;
+  }
+
+  .spend-map-bar .breadcrumbs {
+    flex: 1 1 0;
+  }
+
+  .spend-map-bar .chart-readout {
+    order: 1;
+    flex: 1 0 100%;
+  }
+
+  .spend-map-minimize {
+    display: none;
+  }
+}
+
+@container shell (max-width: 40rem) {
+  .spend-map-bar .btn-label {
+    display: none;
+  }
+
+  .spend-map-bar .chart-readout {
+    min-height: 36px;
+    white-space: normal;
+  }
 }
 
 .projects-secondary {
@@ -335,7 +452,6 @@
 
 .panel-head {
   display: flex;
-  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: var(--wc-space-inline);
@@ -345,8 +461,8 @@
 
 .panel-head-actions {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  min-width: 0;
   gap: var(--wc-space-inline);
   min-height: 28px;
 }
@@ -485,4 +601,34 @@
 
 .audit-item:last-child {
   margin-bottom: 0;
+}
+
+/* On a narrow card, search and the chart readout each take a full row under the title. */
+@container shell (max-width: 40rem) {
+  .panel-head {
+    flex-wrap: wrap;
+  }
+
+  .panel-head > :first-child {
+    margin-right: auto;
+  }
+
+  .panel-head-actions {
+    display: contents;
+  }
+
+  .panel-head .table-search,
+  .panel-head .chart-readout {
+    order: 1;
+    flex: 1 0 100%;
+    white-space: normal;
+  }
+
+  .panel-head .table-search input {
+    width: 100%;
+  }
+
+  .daily-readout-row .chart-readout {
+    white-space: normal;
+  }
 }

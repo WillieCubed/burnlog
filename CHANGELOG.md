@@ -4,6 +4,8 @@
 
 - The spend map is taller, turns labels sideways in narrow boxes, and combines the smallest boxes into one that opens when you click it. It now draws at the screen's own size, so its labels are readable on a phone.
 - Fixed Projects, Bloat & Tools, and Outcomes & Devices running off the right edge of a phone screen.
+- Controls no longer wrap onto a second line on phones and tablets. The page tabs move into a menu, filters scroll sideways, and Refresh index becomes an icon on a phone.
+- Tables show spend right after the name, so it is visible on a phone without scrolling.
 
 ## 1.1.1 - 2026-12-26
 

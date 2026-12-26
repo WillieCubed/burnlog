@@ -289,9 +289,15 @@
   margin: 0;
 }
 
+.session-meta-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
 .session-meta-row {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 6px;
@@ -348,17 +354,11 @@
 /* Wave 3B: Bloat context/waste metric strip */
 .bloat-insights-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
   gap: 12px 20px;
   margin-top: 14px;
   padding-top: 14px;
   border-top: 1px solid color-mix(in srgb, var(--wc-outline-variant) 65%, transparent);
-}
-
-@media (max-width: 720px) {
-  .bloat-insights-strip {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .bloat-insight-item {
@@ -402,7 +402,6 @@
 
 .session-dist-strip {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 6px 18px;
   padding: 8px 14px;
@@ -479,8 +478,8 @@
 }
 
 .work-modes-list {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15.5rem, 1fr));
   align-items: center;
   gap: 6px 18px;
   font-size: 13px;
@@ -505,4 +504,20 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+@container shell (max-width: 40rem) {
+  .session-dist-strip {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .session-dist-label {
+    grid-column: 1 / -1;
+  }
+
+  .session-meta-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }

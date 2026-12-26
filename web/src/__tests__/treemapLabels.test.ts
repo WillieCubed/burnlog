@@ -22,6 +22,14 @@ describe("fitBoxLabel", () => {
     expect(fitBoxLabel("16 more", [], 57, 91)).toMatchObject({ direction: "down" });
   });
 
+  it("shortens a name by its measured width", () => {
+    const wide = (text: string) => text.length * 12;
+    expect(fitBoxLabel("unmapped", [], 90, 40, wide)).toBeNull();
+    expect(fitBoxLabel("unmapped-folder", [], 120, 30, wide)).toMatchObject({
+      lines: ["unmappe…"],
+    });
+  });
+
   it("wraps a long name without losing characters", () => {
     expect(fitBoxLabel("example-service", [], 80, 70)).toMatchObject({
       lines: ["example-", "service"],

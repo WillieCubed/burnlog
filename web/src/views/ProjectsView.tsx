@@ -314,9 +314,14 @@ export function ProjectsView({
         {immersive ? (
           <div class="spend-map-bar">
             <div class="spend-map-bar-left">
-              <button type="button" class="btn btn-compact" onClick={onToggleImmersive}>
+              <button
+                type="button"
+                class="btn btn-compact"
+                aria-label="Exit"
+                onClick={onToggleImmersive}
+              >
                 <IconArrowLeft size={14} />
-                <span>Exit</span>
+                <span class="btn-label">Exit</span>
               </button>
               {breadcrumbs}
             </div>
@@ -337,7 +342,7 @@ export function ProjectsView({
               </div>
               <button
                 type="button"
-                class="icon-btn icon-btn-sm"
+                class="icon-btn icon-btn-sm spend-map-minimize"
                 aria-label="Exit immersive spend map"
                 title="Exit full screen (Esc)"
                 onClick={onToggleImmersive}
@@ -448,7 +453,19 @@ export function ProjectsView({
                     sortDir={sortDir}
                     onSort={handleSort}
                   />
-                  <th>Share</th>
+                  <th class="meter-col">Share</th>
+                  <SortHeader
+                    label="Spend"
+                    col="cost_usd"
+                    sortKey={sortKey}
+                    sortDir={sortDir}
+                    align="num"
+                    tooltip={{
+                      title: "Attributed spend",
+                      body: "API-equivalent token spend summed across sessions attributed to this group.",
+                    }}
+                    onSort={handleSort}
+                  />
                   <SortHeader
                     label="Sessions"
                     col="sessions"
@@ -463,18 +480,6 @@ export function ProjectsView({
                     sortKey={sortKey}
                     sortDir={sortDir}
                     align="num"
-                    onSort={handleSort}
-                  />
-                  <SortHeader
-                    label="Spend"
-                    col="cost_usd"
-                    sortKey={sortKey}
-                    sortDir={sortDir}
-                    align="num"
-                    tooltip={{
-                      title: "Attributed spend",
-                      body: "API-equivalent token spend summed across sessions attributed to this group.",
-                    }}
                     onSort={handleSort}
                   />
                   <th class="row-chev-cell" aria-hidden="true" />
@@ -542,7 +547,7 @@ export function ProjectsView({
                             )}
                           </span>
                         </td>
-                        <td class="inline-bar-cell">
+                        <td class="inline-bar-cell meter-col">
                           <div class="meter">
                             <div
                               class="meter-fill chart-1"
@@ -550,11 +555,12 @@ export function ProjectsView({
                             />
                           </div>
                         </td>
+                        <td class="num">
+                          {fmtUsd(r.cost_usd)}
+                          <span class="meter-col"> ({r.share_pct.toFixed(1)}%)</span>
+                        </td>
                         <td class="num">{fmtNum(r.sessions)}</td>
                         <td class="num">{fmtTok(r.tokens)}</td>
-                        <td class="num">
-                          {fmtUsd(r.cost_usd)} ({r.share_pct.toFixed(1)}%)
-                        </td>
                         <td class="row-chev-cell">
                           {drillable ? <IconChevronRight size={14} class="row-chev" /> : null}
                         </td>
@@ -582,11 +588,12 @@ export function ProjectsView({
                     <td class="num">
                       <button
                         class={copiedPath === p ? "btn btn-copied" : "btn"}
+                        aria-label={`Copy TOML for ${p}`}
                         type="button"
                         onClick={() => onCopy(p)}
                       >
                         {copiedPath === p ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                        <span>{copiedPath === p ? "Copied" : "Copy TOML"}</span>
+                        <span class="btn-label">{copiedPath === p ? "Copied" : "Copy TOML"}</span>
                       </button>
                     </td>
                   </tr>

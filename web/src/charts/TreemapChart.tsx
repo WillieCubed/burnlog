@@ -9,6 +9,7 @@ import {
   BoxLabel,
   fitBoxLabel,
   layoutLabeled,
+  MeasureLabel,
 } from "./math";
 import { IconArrowLeft } from "../icons";
 
@@ -84,9 +85,26 @@ function boxGap(depth: number): number {
   return depth === 0 ? 4 : depth === 1 ? 3 : 2.5;
 }
 
+const LABEL_FONTS = { name: "600 13px", sub: "500 11.5px" };
+let labelCanvas: CanvasRenderingContext2D | null = null;
+const labelWidths = new Map<string, number>();
+
+/** Measure in the chart's own typeface, because an average width clips names such as "Unmapped". */
+const measureLabel: MeasureLabel = (text, line) => {
+  const key = `${line}:${text}`;
+  const known = labelWidths.get(key);
+  if (known !== undefined) return known;
+  labelCanvas ??= document.createElement("canvas").getContext("2d");
+  if (!labelCanvas) return text.length * 7;
+  labelCanvas.font = `${LABEL_FONTS[line]} "Atkinson Hyperlegible Next", sans-serif`;
+  const width = labelCanvas.measureText(text).width;
+  if (document.fonts.status === "loaded") labelWidths.set(key, width);
+  return width;
+};
+
 function labelFor(node: TreemapNode, width: number, height: number): BoxLabel | null {
   const usd = fmtWholeUsd(node.value);
-  return fitBoxLabel(node.label, [`${usd} · ${node.sharePct.toFixed(1)}%`, usd], width, height);
+  return fitBoxLabel(node.label, [`${usd} · ${node.sharePct.toFixed(1)}%`, usd], width, height, measureLabel);
 }
 
 function combineNodes(parent: TreemapNode | null, nodes: TreemapNode[]): TreemapNode {
