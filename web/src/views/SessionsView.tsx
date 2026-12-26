@@ -38,7 +38,7 @@ function SessionDistributionStrip({
         <span>Session spend</span>
         <RichTooltip
           title="Session cost distribution"
-          body={`Percentiles across ${fmtNum(distribution.session_count)} ${distribution.session_count === 1 ? "session" : "sessions"}. Top 1% accounts for ${distribution.top_1pct_share_pct.toFixed(1)}% of total spend.`}
+          body={`The most expensive 1% of sessions made up ${distribution.top_1pct_share_pct.toFixed(1)}% of your spend.`}
         />
       </span>
       <span class="session-dist-item">

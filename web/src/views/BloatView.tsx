@@ -106,8 +106,8 @@ export function BloatView({
               <span>Reconciled</span>
             </span>
             <RichTooltip
-              title="Conservation check"
-              body={`Component shares sum to total analyzed spend within ${fmtUsd(Math.abs(bloat.conservation_delta_usd))}.`}
+              title="Totals match"
+              body="These parts add up to your total spend."
             />
           </div>
         </div>
@@ -161,7 +161,7 @@ export function BloatView({
                 <span>&gt;200K context</span>
                 <RichTooltip
                   title="Long-context turns (>200K)"
-                  body="Spend on turns where prompt context exceeded 200K tokens. Long prompts cost more per token and increase cache pressure."
+                  body="Long conversations make every turn more expensive."
                 />
               </span>
               <strong class="bloat-insight-val">
@@ -178,7 +178,7 @@ export function BloatView({
                 <span>Post-compaction</span>
                 <RichTooltip
                   title="Post-compaction spend"
-                  body="Spend in the first three turns after a context compaction, when caches are cold and agents rebuild working context."
+                  body="What it costs to get going again after a conversation is compacted."
                 />
               </span>
               <strong class="bloat-insight-val">
@@ -195,7 +195,7 @@ export function BloatView({
                 <span>Error loops &amp; waits</span>
                 <RichTooltip
                   title="Error loops & sleep waits"
-                  body={`${fmtUsd(insights.waste.error_cost_usd)} on failing tool calls and ${fmtUsd(insights.waste.sleep_wait_cost_usd)} on sleep waits. Sessions with repeated consecutive errors count as error-loop sessions.`}
+                  body={`${fmtUsd(insights.waste.error_cost_usd)} went to failed tool calls and ${fmtUsd(insights.waste.sleep_wait_cost_usd)} to waiting.`}
                 />
               </span>
               <strong class="bloat-insight-val">

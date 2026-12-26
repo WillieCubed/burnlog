@@ -120,8 +120,8 @@ export function ActivityHeatmap({ insights }: { insights?: InsightsResp | null }
         <span class="panel-title-wrap">
           <h2 class="panel-title">Activity &amp; concurrency</h2>
           <RichTooltip
-            title="UTC activity and 5-hour concurrency"
-            body="Turns grouped by UTC weekday and hour. Peak and average concurrency count distinct active sessions inside each 5-hour rolling block."
+            title="Activity"
+            body="Your busiest times of the week, in UTC."
           />
         </span>
       </div>
