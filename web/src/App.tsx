@@ -2170,7 +2170,20 @@ function BloatView({
   );
 }
 
-type RoiSortKey = "repo_label" | "spend_usd" | "commits" | "cost_per_commit" | "cost_per_100_loc";
+const EFFICIENCY_HALF_COST_USD = 5;
+
+function efficiencyPct(costPerCommit: number | null): number {
+  if (costPerCommit === null || !Number.isFinite(costPerCommit) || costPerCommit < 0) return 0;
+  return (EFFICIENCY_HALF_COST_USD / (EFFICIENCY_HALF_COST_USD + costPerCommit)) * 100;
+}
+
+type RoiSortKey =
+  | "repo_label"
+  | "efficiency"
+  | "spend_usd"
+  | "commits"
+  | "cost_per_commit"
+  | "cost_per_100_loc";
 
 function RoiView({
   roi,
@@ -2197,6 +2210,12 @@ function RoiView({
     const mul = sortDir === "asc" ? 1 : -1;
     return [...roi.rows].sort((a, b) => {
       if (sortKey === "repo_label") return a.repo_label.localeCompare(b.repo_label) * mul;
+      if (sortKey === "efficiency") {
+        if (a.cost_per_commit === null && b.cost_per_commit === null) return 0;
+        if (a.cost_per_commit === null) return 1;
+        if (b.cost_per_commit === null) return -1;
+        return (efficiencyPct(a.cost_per_commit) - efficiencyPct(b.cost_per_commit)) * mul;
+      }
       const av = a[sortKey];
       const bv = b[sortKey];
       if (av === null && bv === null) return 0;
@@ -2205,11 +2224,6 @@ function RoiView({
       return (av - bv) * mul;
     });
   }, [roi.rows, sortKey, sortDir]);
-
-  const maxCpc = useMemo(
-    () => Math.max(...rows.map((r) => r.cost_per_commit ?? 0), 1),
-    [rows],
-  );
 
   const { medianCpc, avgCpc } = useMemo(() => {
     const vals = rows
@@ -2283,15 +2297,17 @@ function RoiView({
                       sortDir={sortDir}
                       onSort={handleSort}
                     />
-                    <th>
-                      <span class="th-inner">
-                        <span>Efficiency</span>
-                        <RichTooltip
-                          title="Cost per commit (relative)"
-                          body="Bar scaled to the highest-cost repo in view. Clay bars mark $10 or more per commit."
-                        />
-                      </span>
-                    </th>
+                    <SortHeader
+                      label="Efficiency"
+                      col="efficiency"
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      tooltip={{
+                        title: "Commit efficiency",
+                        body: "Fuller bars mean lower spend per commit (100% at $0, 50% at the $5/commit midpoint tick, 20% at $20/commit). Clay marks $10 or more per commit.",
+                      }}
+                      onSort={handleSort}
+                    />
                     <SortHeader
                       label="Spend"
                       col="spend_usd"
@@ -2341,7 +2357,7 @@ function RoiView({
                 <tbody>
                   {rows.slice(0, 30).map((r) => {
                     const isCross = hoveredRepo === r.repo_label;
-                    const cpcPct = r.cost_per_commit !== null ? (r.cost_per_commit / maxCpc) * 100 : 0;
+                    const effPct = efficiencyPct(r.cost_per_commit);
                     const isOutlier = (r.cost_per_commit ?? 0) >= 10;
                     const display = splitScopedLabel(r.repo_label, orgLabels);
                     return (
@@ -2371,11 +2387,26 @@ function RoiView({
                           </span>
                         </td>
                         <td class="inline-bar-cell">
-                          <div class="meter">
-                            <div
-                              class={isOutlier ? "meter-fill chart-2" : "meter-fill chart-1"}
-                              style={`width: ${cpcPct > 0 ? Math.max(2, cpcPct) : 0}%`}
-                            />
+                          <div
+                            class="efficiency-meter"
+                            title={
+                              r.cost_per_commit !== null
+                                ? `${Math.round(effPct)}% efficiency (${fmtUsd(r.cost_per_commit)}/commit; 50% at $5/commit)`
+                                : "No commits in range"
+                            }
+                            aria-label={
+                              r.cost_per_commit !== null
+                                ? `${Math.round(effPct)}% efficiency at ${fmtUsd(r.cost_per_commit)} per commit`
+                                : "No commits"
+                            }
+                          >
+                            <div class="meter">
+                              <div
+                                class={isOutlier ? "meter-fill chart-2" : "meter-fill chart-1"}
+                                style={`width: ${r.cost_per_commit !== null ? Math.max(2, effPct) : 0}%`}
+                              />
+                            </div>
+                            <span class="meter-benchmark" aria-hidden="true" />
                           </div>
                         </td>
                         <td class="num">{fmtUsd(r.spend_usd)}</td>

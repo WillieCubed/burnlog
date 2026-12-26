@@ -1012,6 +1012,28 @@ tr.detail-row td {
   overflow: hidden;
 }
 
+.efficiency-meter {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.efficiency-meter .meter {
+  flex: 1;
+}
+
+.meter-benchmark {
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  bottom: -2px;
+  width: 1.5px;
+  transform: translateX(-0.75px);
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--wc-on-surface) 28%, transparent);
+  pointer-events: none;
+}
+
 .meter-fill {
   height: 100%;
   border-radius: var(--wc-radius-full);
