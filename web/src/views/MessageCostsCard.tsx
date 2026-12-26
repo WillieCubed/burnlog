@@ -1,6 +1,5 @@
 import { useState } from "preact/hooks";
 import { MessageCosts, fmtNum, fmtUsd } from "../api";
-import { RichTooltip } from "../ui";
 
 type MessageOrder = "spend" | "sent";
 
@@ -21,20 +20,12 @@ export function MessageCostsCard({ costs }: { costs: MessageCosts }) {
     <div class="card">
       <div class="panel-head">
         <div class="panel-head-actions">
-          <h2 class="panel-title">
-            <span class="th-inner">
-              <span>Your messages</span>
-              <RichTooltip
-                title="Spend per message"
-                body="Every turn from your message until your next one. A subagent still running when you send another message counts toward the newer one."
-              />
-            </span>
-          </h2>
+          <h2 class="panel-title">Messages</h2>
           <div class="segmented" role="tablist" aria-label="Message order">
             {(
               [
-                ["spend", "By spend"],
-                ["sent", "In order"],
+                ["spend", "Cost"],
+                ["sent", "Time"],
               ] as [MessageOrder, string][]
             ).map(([id, label]) => (
               <button
@@ -50,9 +41,6 @@ export function MessageCostsCard({ costs }: { costs: MessageCosts }) {
             ))}
           </div>
         </div>
-        <span class="panel-meta">
-          {fmtNum(visible.length)} of {fmtNum(total)}
-        </span>
       </div>
 
       <div class="message-list">
@@ -74,26 +62,25 @@ export function MessageCostsCard({ costs }: { costs: MessageCosts }) {
                   style={`width:${maxCost > 0 ? (message.cost_usd / maxCost) * 100 : 0}%`}
                 />
               </span>
-              <span class="message-turns">
-                {fmtNum(message.turns)} {message.turns === 1 ? "turn" : "turns"}
-              </span>
             </button>
           );
         })}
+        {costs.turns_before_first > 0 && (
+          <div class="message-row message-rest">
+            <span>Before the first message</span>
+            <span class="message-cost">{fmtUsd(costs.cost_before_first_usd)}</span>
+          </div>
+        )}
       </div>
 
-      {(total > COLLAPSED_COUNT || costs.turns_before_first > 0) && (
-        <div class="table-footer">
-          <span>
-            {costs.turns_before_first > 0 &&
-              `${fmtUsd(costs.cost_before_first_usd)} was spent before your first message.`}
-          </span>
-          {total > COLLAPSED_COUNT && (
-            <button type="button" class="btn btn-compact" onClick={() => setShowAll(!showAll)}>
-              {showAll ? "Show fewer" : `Show all ${fmtNum(total)}`}
-            </button>
-          )}
-        </div>
+      {total > COLLAPSED_COUNT && (
+        <button
+          type="button"
+          class="btn btn-compact message-more"
+          onClick={() => setShowAll(!showAll)}
+        >
+          {showAll ? "Show fewer" : `Show all ${fmtNum(total)}`}
+        </button>
       )}
     </div>
   );

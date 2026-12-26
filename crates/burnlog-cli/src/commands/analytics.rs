@@ -336,12 +336,12 @@ pub(crate) fn run_messages(
     };
     let Some(messages) = read_session_messages(&store, &cfg.device_id, key)? else {
         bail!(
-            "burnlog cannot read the messages in {key}. It reads them from Claude, Codex and \
-             Antigravity logs that are still on this device."
+            "no messages to read for {key}. Its log must be a Claude, Codex or Antigravity log on \
+             this device."
         );
     };
     let mut costs = cost_by_message(&messages, &store.list_turns_for_session(key)?);
-    let total = costs.messages.len();
+    let no_messages = costs.messages.is_empty();
     costs
         .messages
         .sort_by(|a, b| b.cost_usd.total_cmp(&a.cost_usd));
@@ -361,29 +361,22 @@ pub(crate) fn run_messages(
                 );
             }
         }
-        OutputFormat::Table if total == 0 => {
-            println!("You sent no messages in this session. An agent may have started it.");
-        }
+        OutputFormat::Table if no_messages => println!("burnlog messages: no messages"),
         OutputFormat::Table => {
             let mut table = Table::new();
             table.load_preset(UTF8_BORDERS_ONLY);
             table.set_content_arrangement(ContentArrangement::Dynamic);
-            table.set_header(vec!["Cost", "Turns", "Message"]);
+            table.set_header(vec!["Cost", "Message"]);
             for m in &costs.messages {
+                table.add_row(vec![format!("${:.2}", m.cost_usd), one_line(&m.text, 160)]);
+            }
+            if costs.turns_before_first > 0 {
                 table.add_row(vec![
-                    format!("${:.2}", m.cost_usd),
-                    m.turns.to_string(),
-                    one_line(&m.text, 160),
+                    format!("${:.2}", costs.cost_before_first_usd),
+                    "(before the first message)".to_string(),
                 ]);
             }
             println!("{table}");
-            println!("{} of {total} messages", costs.messages.len());
-            if costs.turns_before_first > 0 {
-                println!(
-                    "${:.2} was spent before the first message",
-                    costs.cost_before_first_usd
-                );
-            }
         }
     }
     Ok(())
