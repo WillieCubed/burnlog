@@ -20,7 +20,7 @@ Instructions for automated coding agents working in `burnlog`.
 Build the embedded web UI before compiling or testing Rust crates, because `burnlog-ui` embeds `crates/burnlog-ui/dist/` at compile time:
 
 ```bash
-cd web && npm ci && npm run typecheck && npm run build
+cd web && npm ci && npm run typecheck && npm test && npm run build
 cd ..
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
