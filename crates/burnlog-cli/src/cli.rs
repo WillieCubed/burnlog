@@ -126,7 +126,7 @@ pub(crate) enum Commands {
     },
     /// Tool-call spend, errors, durations, payload sizes, and CI waste
     Tools(FilterArgs),
-    /// Compaction-aware causal context-bloat attribution
+    /// Cost of resending each tool's output on later turns
     Bloat {
         #[arg(long, default_value_t = 15)]
         limit: usize,

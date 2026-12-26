@@ -630,7 +630,7 @@ pub(crate) fn run_bloat(cfg: &BurnlogConfig, limit: usize, filter: &FilterArgs) 
             table.set_content_arrangement(ContentArrangement::Dynamic);
             table.set_header(vec![
                 "Category",
-                "Causal Bloat",
+                "Cost",
                 "Share",
                 "Calls",
                 "Injected MB",
@@ -648,7 +648,7 @@ pub(crate) fn run_bloat(cfg: &BurnlogConfig, limit: usize, filter: &FilterArgs) 
             }
             println!("{table}");
             println!(
-                "Analyzed {} sessions | gen=${:.2} + base_ctx=${:.2} + tool_bloat=${:.2} == ${:.2} (delta={:.2e})",
+                "Analyzed {} sessions | gen=${:.2} + base_ctx=${:.2} + tool_output=${:.2} == ${:.2} (delta={:.2e})",
                 rep.sessions_analyzed,
                 rep.direct_gen_usd,
                 rep.baseline_ctx_usd,

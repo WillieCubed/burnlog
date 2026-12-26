@@ -99,7 +99,7 @@ burnlog sync pull --s3 s3://your-bucket/burnlog --peer-id peer-a
 
 ## Local web UI
 
-Run `burnlog ui` to start an `axum` server bound strictly to `127.0.0.1:4319` with the embedded Preact SPA (`Overview`, `Projects`, `Sessions`, `Bloat & Tools`, and `ROI & Devices`). Pass `--no-open` for headless or port-forwarded sessions.
+Run `burnlog ui` to start an `axum` server bound strictly to `127.0.0.1:4319` with the embedded Preact SPA (`Overview`, `Projects`, `Sessions`, `Context & Tools`, and `Outcomes & Devices`). Pass `--no-open` for headless or port-forwarded sessions.
 
 - **Immersive Spend Map**: Expand the Spend Map from `Overview` or `Projects` into a full-screen treemap with breadcrumb drill-down, a date-range switcher, hover token/cost readouts, and `Esc` to exit.
 - **Multi-lens ROI**: Switch `ROI & Devices` between `Commits`, `Merged PRs`, and `Active hours` to compare projects against median-relative efficiency across coding and non-coding work.

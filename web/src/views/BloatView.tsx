@@ -82,7 +82,7 @@ export function BloatView({
     },
     {
       id: "tool",
-      label: "Tool bloat",
+      label: "Tool output",
       usd: bloat.attributed_tool_bloat_usd,
       pct: tPct,
       color: "var(--wc-chart-2)",
@@ -97,7 +97,7 @@ export function BloatView({
             <h2 class="panel-title">Context cost</h2>
             <RichTooltip
               title="Context cost breakdown"
-              body="Separates output token generation from baseline prompt context and repeated tool-output bloat carried across turns."
+              body="Separates output token generation from baseline prompt context and tool output resent on later turns."
             />
           </span>
           <div class="panel-head-actions">
@@ -217,7 +217,7 @@ export function BloatView({
       <div class="two-col">
         <div class="card">
           <div class="panel-head">
-            <h2 class="panel-title">Bloat by tool</h2>
+            <h2 class="panel-title">Cost by tool</h2>
             <div class="panel-head-actions">
               <TableSearch
                 value={tableQuery}
@@ -242,13 +242,13 @@ export function BloatView({
                   />
                   <th class="meter-col">Share</th>
                   <SortHeader
-                    label="Bloat"
+                    label="Cost"
                     col="attributed_bloat_usd"
                     sortKey={sortKey}
                     sortDir={sortDir}
                     align="num"
                     tooltip={{
-                      title: "Attributed tool bloat",
+                      title: "Tool output cost",
                       body: "Spend incurred by resending this tool category's output in subsequent turns until compaction.",
                     }}
                     onSort={handleSort}
@@ -324,7 +324,7 @@ export function BloatView({
                             <td colSpan={5}>
                               <div class="detail-strip">
                                 <div class="detail-kv">
-                                  <span>Avg bloat / call</span>
+                                  <span>Avg cost / call</span>
                                   <strong>{fmtUsd(c.avg_bloat_per_call_usd)}</strong>
                                 </div>
                                 <div class="detail-kv">
