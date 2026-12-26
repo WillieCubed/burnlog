@@ -107,7 +107,9 @@ export function useTabData({
   const [audit, setAudit] = useState<AuditResp | null>(null);
   const [roi, setRoi] = useState<RoiResp | null>(null);
   const [devices, setDevices] = useState<DevicesResp | null>(null);
-  const [insights, setInsights] = useState<InsightsResp | null>(null);
+  const [insightsState, setInsightsState] = useState<{ qs: string; data: InsightsResp } | null>(
+    null,
+  );
   const [outcomes, setOutcomes] = useState<OutcomesResp | null>(null);
   const [syncingPrs, setSyncingPrs] = useState(false);
 
@@ -120,6 +122,8 @@ export function useTabData({
   const prAbortRef = useRef<AbortController | null>(null);
   const qsRef = useRef(qs);
   qsRef.current = qs;
+
+  const insights = insightsState && insightsState.qs === qs ? insightsState.data : null;
 
   const orgLabelsSizeRef = useRef(orgLabels.size);
   orgLabelsSizeRef.current = orgLabels.size;
@@ -169,8 +173,27 @@ export function useTabData({
     async (active: Tab, force = false) => {
       if (active === "projects" && !force && projectTree && projectTree.qs === qs) {
         setProjects(projectTree[level]);
+        if (insightsState && insightsState.qs === qs) {
+          setLoading(false);
+          setError(null);
+          return;
+        }
+        abortInFlight();
+        const controller = new AbortController();
+        tabAbortRef.current = controller;
+        const reqId = ++reqIdRef.current;
         setLoading(false);
         setError(null);
+        try {
+          const ins = await getJson<InsightsResp>(`/api/v1/insights${qs}`, controller.signal);
+          if (reqId === reqIdRef.current && !controller.signal.aborted) {
+            setInsightsState({ qs, data: ins });
+          }
+        } catch (e) {
+          if (!isAbortError(e) && reqId === reqIdRef.current) {
+            setError(e instanceof Error ? e.message : String(e));
+          }
+        }
         return;
       }
 
@@ -193,7 +216,7 @@ export function useTabData({
             setOverviewOrgs(tree.org);
             setOverviewProducts(tree.product);
             setProjectTree({ qs, ...tree });
-            setInsights(ins);
+            setInsightsState({ qs, data: ins });
             recordOrgLabels(tree.org);
           }
         } else if (active === "projects") {
@@ -205,7 +228,7 @@ export function useTabData({
             const nextTree: ProjectTree = { qs, ...tree };
             setProjectTree(nextTree);
             setProjects(nextTree[level]);
-            setInsights(ins);
+            setInsightsState({ qs, data: ins });
             recordOrgLabels(tree.org);
           }
         } else if (active === "sessions") {
@@ -221,7 +244,7 @@ export function useTabData({
             setSessions(page.rows);
             setSessionsTotal(page.total);
             setSessionsHasMore(page.has_more);
-            setInsights(ins);
+            setInsightsState({ qs, data: ins });
             if (orgs) recordOrgLabels(orgs);
           }
         } else if (active === "bloat") {
@@ -235,7 +258,7 @@ export function useTabData({
             setTools(t);
             setBloat(b);
             setAudit(a);
-            setInsights(ins);
+            setInsightsState({ qs, data: ins });
           }
         } else if (active === "roi") {
           const sep = qs ? "&" : "?";
@@ -251,7 +274,7 @@ export function useTabData({
           if (reqId === reqIdRef.current && !controller.signal.aborted) {
             setRoi(r);
             setDevices(d);
-            setInsights(ins);
+            setInsightsState({ qs, data: ins });
             setOutcomes(out);
             if (orgs) recordOrgLabels(orgs);
           }
@@ -266,7 +289,7 @@ export function useTabData({
         }
       }
     },
-    [abortInFlight, buildSessionsUrl, level, projectTree, qs, recordOrgLabels],
+    [abortInFlight, buildSessionsUrl, insightsState, level, projectTree, qs, recordOrgLabels],
   );
 
   // Scoped per-tab fetch effects avoid refetching unrelated tabs when session filters or level change.
@@ -383,6 +406,7 @@ export function useTabData({
       const res = await fetch("/api/v1/refresh", { method: "POST" });
       if (!res.ok) throw new Error(`Refresh failed (${res.status})`);
       setProjectTree(null);
+      setInsightsState(null);
       await loadTab(tab, true);
     } catch (e) {
       if (!isAbortError(e)) {
