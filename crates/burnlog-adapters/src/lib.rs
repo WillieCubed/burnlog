@@ -255,7 +255,6 @@ fn run_indexer_with_adapters(
     let profile = std::env::var("BURNLOG_PROFILE").is_ok();
     let only = std::env::var("BURNLOG_ADAPTER").ok();
     let mut stats = IndexStats::default();
-    let mut touched_sessions = std::collections::HashSet::new();
     separate_reasoning_tokens(store, pricing)?;
 
     for adapter in adapters {
@@ -305,6 +304,7 @@ fn run_indexer_with_adapters(
         let parse_ms = parse_t0.elapsed().as_millis();
 
         let write_t0 = Instant::now();
+        let mut touched_sessions = std::collections::HashSet::new();
         if !batches.is_empty() {
             stats.files_updated += batches.len();
             for b in &batches {
@@ -315,6 +315,11 @@ fn run_indexer_with_adapters(
                 }
             }
             store.upsert_parse_batches(&batches)?;
+            // Session totals are recomputed per agent. An interrupted refresh would otherwise
+            // leave stale totals behind cursors that already say the logs are read.
+            let touched: Vec<String> = touched_sessions.into_iter().collect();
+            stats.sessions_touched += touched.len();
+            store.recompute_session_rollups(&touched)?;
         }
         store.update_session_titles(
             &ctx.device_id,
@@ -335,11 +340,6 @@ fn run_indexer_with_adapters(
         }
     }
 
-    let touched_vec: Vec<String> = touched_sessions.into_iter().collect();
-    stats.sessions_touched = touched_vec.len();
-    if !touched_vec.is_empty() {
-        store.recompute_session_rollups(&touched_vec)?;
-    }
     stats.elapsed_ms = t0.elapsed().as_millis() as u64;
     Ok(stats)
 }
@@ -606,6 +606,72 @@ mod tests {
         assert_eq!(second.files_updated, 0);
         assert_eq!(second.files_errored, 0);
         assert_eq!(second.sessions_touched, 0);
+    }
+
+    #[test]
+    fn titles_follow_renames_and_skip_placeholders() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join(".claude/projects/-workspace-repo-a");
+        std::fs::create_dir_all(&project).unwrap();
+        let log = project.join("s1.jsonl");
+        let turn = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"model-a","usage":{"input_tokens":10,"output_tokens":5},"content":[]}}"#;
+        // Pad past the 4 KiB head hash so the later writes are read as appends.
+        let padding = format!(
+            "{{\"type\":\"progress\",\"note\":\"{}\"}}",
+            "x".repeat(4200)
+        );
+        let mut text =
+            format!("{turn}\n{padding}\n{{\"type\":\"ai-title\",\"aiTitle\":\"First  name\"}}\n");
+        std::fs::write(&log, &text).unwrap();
+
+        let codex = dir.path().join(".codex");
+        std::fs::create_dir_all(codex.join("sessions")).unwrap();
+        let id = "00000000-0000-4000-8000-000000000001";
+        std::fs::write(
+            codex.join(format!("sessions/rollout-{id}.jsonl")),
+            concat!(
+                r#"{"timestamp":"2026-01-01T00:00:00Z","type":"turn_context","payload":{"model":"model-b"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-01-01T00:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"output_tokens":5},"last_token_usage":{"input_tokens":10,"output_tokens":5}}}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let state = rusqlite::Connection::open(codex.join("state_5.sqlite")).unwrap();
+        state
+            .execute_batch(&format!(
+                "CREATE TABLE threads (id TEXT, name TEXT);
+                 INSERT INTO threads VALUES ('{id}', 'Codex name'), ('other', NULL);"
+            ))
+            .unwrap();
+
+        let roots = DiscoveryRoots::under(dir.path());
+        let mut store = IndexStore::open_in_memory().unwrap();
+        let pricing = PricingResolver::from_models(BTreeMap::new());
+        let ctx = AdapterContext {
+            device_id: "dev".into(),
+            local_home: dir.path().to_string_lossy().to_string(),
+        };
+        let mut titles_after_refresh = || {
+            run_indexer(&mut store, &roots, &pricing, &ctx).unwrap();
+            let title = |key: &str| store.session_identity(key).unwrap().unwrap().title;
+            (
+                title("dev:claude:s1"),
+                title(&format!("dev:codex:{id}")).unwrap(),
+            )
+        };
+        let expect = |name: &str| (Some(name.to_string()), "Codex name".to_string());
+        assert_eq!(titles_after_refresh(), expect("First name"));
+
+        text.push_str("{\"type\":\"custom-title\",\"customTitle\":\"Renamed\"}\n");
+        std::fs::write(&log, &text).unwrap();
+        assert_eq!(titles_after_refresh(), expect("Renamed"));
+
+        text.push_str(&format!(
+            "{{\"type\":\"ai-title\",\"aiTitle\":\"{PLACEHOLDER_TITLE}\"}}\n"
+        ));
+        std::fs::write(&log, &text).unwrap();
+        assert_eq!(titles_after_refresh(), expect("Renamed"));
     }
 
     #[test]
