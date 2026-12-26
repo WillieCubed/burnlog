@@ -2,22 +2,27 @@
 
 pub mod audit;
 pub mod bloat;
+pub mod filter;
+pub mod git;
 pub mod hours;
 pub mod report;
 pub mod roi;
 pub mod rollups;
+pub mod sessions;
+pub mod shared;
 pub mod tools;
 
 pub use audit::{AuditFinding, AuditReport, query_audit};
 pub use bloat::{BloatCategoryRow, BloatReport, BloatSessionRow, query_bloat};
+pub use filter::QueryFilter;
+pub use git::{parse_pr_number_from_subject, scan_git_log};
 pub use hours::{HoursReport, query_hours};
-pub use report::{
-    AttributionReport, AttributionRow, SessionsPage, SessionsQuery, TopSessionRow, query_report,
-    query_sessions_page, query_top,
-};
-pub use roi::{RoiReport, RoiRow, query_roi, scan_git_log};
+pub use report::{AttributionReport, AttributionRow, query_report};
+pub use roi::{RoiReport, RoiRow, query_roi};
 pub use rollups::{
-    BillingBlock, PlanSummary, QueryFilter, RollupReport, RollupRow, SourceSummary,
-    StatuslineSnapshot, query_blocks, query_rollup, query_statusline,
+    BillingBlock, PlanSummary, RollupReport, RollupRow, SourceSummary, StatuslineSnapshot,
+    query_blocks, query_rollup, query_statusline,
 };
+pub use sessions::{SessionsPage, SessionsQuery, TopSessionRow, query_sessions_page, query_top};
+pub use shared::{filtered_deduped_sessions, session_matches_bounds};
 pub use tools::{ToolCategoryRow, ToolsReport, TopToolCall, WasteSessionRow, query_tools};

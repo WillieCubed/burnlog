@@ -152,6 +152,8 @@ impl SourceAdapter for OpencodeAdapter {
                     total_cost_usd: cost,
                     is_local_model: false,
                     raw_extra_json: None,
+                    work_mode: None,
+                    user_prompts: 0,
                 });
             }
         }

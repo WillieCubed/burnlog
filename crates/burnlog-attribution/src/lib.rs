@@ -504,6 +504,8 @@ mod tests {
             total_cost_usd: cost,
             is_local_model: false,
             raw_extra_json: None,
+            work_mode: None,
+            user_prompts: 0,
         };
         let (all, dupes) = dedupe_sessions(vec![make("a", 1.0), make("b", 5.0)], None);
         assert_eq!(all.len(), 1);
