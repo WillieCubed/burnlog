@@ -1,6 +1,6 @@
 {
   "name": "burnlog-cli",
-  "version": "1.0.0-alpha.1",
+  "version": "1.0.0",
   "description": "Prebuilt binary wrapper for burnlog — AI coding agent spend, context bloat, and ROI profiler",
   "license": "MIT",
   "repository": {
