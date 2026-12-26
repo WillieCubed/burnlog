@@ -1,5 +1,5 @@
 import { useMemo, useState } from "preact/hooks";
-import { DevicesResp, RoiResp, fmtNum, fmtUsd } from "../api";
+import { DevicesResp, InsightsResp, OutcomesResp, RoiResp, fmtNum, fmtUsd } from "../api";
 import { RoiMetric, RoiScatterChart } from "../charts";
 import { SortDir, SortHeader, TableSearch, toggleSort } from "../components/TableControls";
 import {
@@ -59,6 +59,8 @@ export function RoiView({
 }: {
   roi: RoiResp;
   devices: DevicesResp;
+  insights?: InsightsResp | null;
+  outcomes?: OutcomesResp | null;
   orgLabels: Map<string, string>;
   syncingPrs: boolean;
   onSyncPrs: () => void;

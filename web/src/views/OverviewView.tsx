@@ -1,5 +1,5 @@
 import { useMemo } from "preact/hooks";
-import { ProjectsResp, SummaryResp, fmtNum, fmtTok, fmtUsd } from "../api";
+import { InsightsResp, ProjectsResp, SummaryResp, fmtNum, fmtTok, fmtUsd } from "../api";
 import {
   CHART_COLORS,
   DailySpendChart,
@@ -29,6 +29,7 @@ export function OverviewView({
   data: SummaryResp;
   orgs: ProjectsResp | null;
   products: ProjectsResp | null;
+  insights?: InsightsResp | null;
   activeSource: string;
   globalSince: string;
   onToggleSource: (name: string) => void;

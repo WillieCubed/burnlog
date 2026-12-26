@@ -1,6 +1,6 @@
 import { Fragment } from "preact";
 import { useMemo, useState } from "preact/hooks";
-import { ProjectsResp, fmtNum, fmtTok, fmtUsd } from "../api";
+import { InsightsResp, ProjectsResp, fmtNum, fmtTok, fmtUsd } from "../api";
 import { TreemapChart, TreemapNode } from "../charts";
 import { SortDir, SortHeader, TableSearch, toggleSort } from "../components/TableControls";
 import { RANGE_PRESETS } from "../hooks/useTabData";
@@ -38,6 +38,7 @@ export function ProjectsView({
 }: {
   data: ProjectsResp;
   tree: { org: ProjectsResp; product: ProjectsResp; repo: ProjectsResp } | null;
+  insights?: InsightsResp | null;
   scopePrefix: string | null;
   copiedPath: string | null;
   immersive: boolean;

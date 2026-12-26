@@ -3,7 +3,10 @@ import {
   AuditResp,
   BloatResp,
   DevicesResp,
+  InsightsResp,
+  OutcomesResp,
   ProjectsResp,
+  ProjectsTreeResp,
   RoiResp,
   SessionDetailResp,
   SessionRow,
@@ -104,6 +107,8 @@ export function useTabData({
   const [audit, setAudit] = useState<AuditResp | null>(null);
   const [roi, setRoi] = useState<RoiResp | null>(null);
   const [devices, setDevices] = useState<DevicesResp | null>(null);
+  const [insights, setInsights] = useState<InsightsResp | null>(null);
+  const [outcomes, setOutcomes] = useState<OutcomesResp | null>(null);
   const [syncingPrs, setSyncingPrs] = useState(false);
 
   const reqIdRef = useRef(0);
@@ -178,68 +183,76 @@ export function useTabData({
 
       try {
         if (active === "overview") {
-          const sep = qs ? "&" : "?";
-          const [res, orgs, prod] = await Promise.all([
+          const [res, tree, ins] = await Promise.all([
             getJson<SummaryResp>(`/api/v1/summary${qs}`, controller.signal),
-            getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=org`, controller.signal),
-            getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=product`, controller.signal),
+            getJson<ProjectsTreeResp>(`/api/v1/projects/tree${qs}`, controller.signal),
+            getJson<InsightsResp>(`/api/v1/insights${qs}`, controller.signal),
           ]);
           if (reqId === reqIdRef.current && !controller.signal.aborted) {
             setSummary(res);
-            setOverviewOrgs(orgs);
-            setOverviewProducts(prod);
-            recordOrgLabels(orgs);
+            setOverviewOrgs(tree.org);
+            setOverviewProducts(tree.product);
+            setProjectTree({ qs, ...tree });
+            setInsights(ins);
+            recordOrgLabels(tree.org);
           }
         } else if (active === "projects") {
-          const sep = qs ? "&" : "?";
-          const [orgRes, prodRes, repoRes] = await Promise.all([
-            getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=org`, controller.signal),
-            getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=product`, controller.signal),
-            getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=repo`, controller.signal),
+          const [tree, ins] = await Promise.all([
+            getJson<ProjectsTreeResp>(`/api/v1/projects/tree${qs}`, controller.signal),
+            getJson<InsightsResp>(`/api/v1/insights${qs}`, controller.signal),
           ]);
           if (reqId === reqIdRef.current && !controller.signal.aborted) {
-            const nextTree: ProjectTree = { qs, org: orgRes, product: prodRes, repo: repoRes };
+            const nextTree: ProjectTree = { qs, ...tree };
             setProjectTree(nextTree);
             setProjects(nextTree[level]);
-            recordOrgLabels(orgRes);
+            setInsights(ins);
+            recordOrgLabels(tree.org);
           }
         } else if (active === "sessions") {
           const sep = qs ? "&" : "?";
-          const [page, orgs] = await Promise.all([
+          const [page, orgs, ins] = await Promise.all([
             getJson<SessionsPageResp>(buildSessionsUrl(0), controller.signal),
             orgLabelsSizeRef.current === 0
               ? getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=org`, controller.signal)
               : Promise.resolve(null),
+            getJson<InsightsResp>(`/api/v1/insights${qs}`, controller.signal),
           ]);
           if (reqId === reqIdRef.current && !controller.signal.aborted) {
             setSessions(page.rows);
             setSessionsTotal(page.total);
             setSessionsHasMore(page.has_more);
+            setInsights(ins);
             if (orgs) recordOrgLabels(orgs);
           }
         } else if (active === "bloat") {
-          const [t, b, a] = await Promise.all([
+          const [t, b, a, ins] = await Promise.all([
             getJson<ToolsResp>(`/api/v1/tools${qs}`, controller.signal),
             getJson<BloatResp>(`/api/v1/bloat${qs}`, controller.signal),
             getJson<AuditResp>("/api/v1/audit", controller.signal),
+            getJson<InsightsResp>(`/api/v1/insights${qs}`, controller.signal),
           ]);
           if (reqId === reqIdRef.current && !controller.signal.aborted) {
             setTools(t);
             setBloat(b);
             setAudit(a);
+            setInsights(ins);
           }
         } else if (active === "roi") {
           const sep = qs ? "&" : "?";
-          const [r, d, orgs] = await Promise.all([
+          const [r, d, orgs, ins, out] = await Promise.all([
             getJson<RoiResp>(`/api/v1/roi${qs}`, controller.signal),
             getJson<DevicesResp>("/api/v1/devices", controller.signal),
             orgLabelsSizeRef.current === 0
               ? getJson<ProjectsResp>(`/api/v1/projects${qs}${sep}level=org`, controller.signal)
               : Promise.resolve(null),
+            getJson<InsightsResp>(`/api/v1/insights${qs}`, controller.signal),
+            getJson<OutcomesResp>(`/api/v1/outcomes${qs}`, controller.signal),
           ]);
           if (reqId === reqIdRef.current && !controller.signal.aborted) {
             setRoi(r);
             setDevices(d);
+            setInsights(ins);
+            setOutcomes(out);
             if (orgs) recordOrgLabels(orgs);
           }
         }
@@ -432,6 +445,8 @@ export function useTabData({
     audit,
     roi,
     devices,
+    insights,
+    outcomes,
     syncingPrs,
     loadMoreSessions,
     syncRoiPrs,
