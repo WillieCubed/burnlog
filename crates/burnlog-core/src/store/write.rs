@@ -1,6 +1,6 @@
 //! Write operations on `IndexStore`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use rusqlite::params;
@@ -12,10 +12,7 @@ use super::{IndexStore, now_ms};
 impl IndexStore {
     /// Persist a batch of parsed records and its file cursor inside one transaction.
     pub fn upsert_parse_batch(&mut self, batch: &ParseBatch) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        Self::apply_batch_in_tx(&tx, batch)?;
-        tx.commit()?;
-        Ok(())
+        self.upsert_parse_batches(std::slice::from_ref(batch))
     }
 
     /// Persist many parse batches in a single transaction for maximum indexing throughput.
@@ -24,6 +21,7 @@ impl IndexStore {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
+        Self::clear_replaced_sessions(&tx, batches)?;
         for batch in batches {
             Self::apply_batch_in_tx(&tx, batch)?;
         }
@@ -31,23 +29,38 @@ impl IndexStore {
         Ok(())
     }
 
-    fn apply_batch_in_tx(tx: &rusqlite::Transaction<'_>, batch: &ParseBatch) -> Result<()> {
-        if !batch.replace_sessions.is_empty() {
-            let mut del_turns = tx.prepare_cached("DELETE FROM turns WHERE session_key = ?1")?;
-            let mut del_tools =
-                tx.prepare_cached("DELETE FROM tool_calls WHERE session_key = ?1")?;
-            let mut del_session =
-                tx.prepare_cached("DELETE FROM sessions WHERE session_key = ?1")?;
-            for sk in &batch.replace_sessions {
-                del_turns.execute(params![sk])?;
-                del_tools.execute(params![sk])?;
-                // A reparse that finds no work in the session would leave its old total behind.
-                if !batch.sessions.iter().any(|s| &s.session_key == sk) {
-                    del_session.execute(params![sk])?;
-                }
+    /// Clear every replaced session before anything is written. Two logs can hold one session, and
+    /// clearing it between them would discard what the first log just wrote.
+    fn clear_replaced_sessions(
+        tx: &rusqlite::Transaction<'_>,
+        batches: &[ParseBatch],
+    ) -> Result<()> {
+        let replaced: HashSet<&str> = batches
+            .iter()
+            .flat_map(|b| b.replace_sessions.iter().map(String::as_str))
+            .collect();
+        if replaced.is_empty() {
+            return Ok(());
+        }
+        let parsed: HashSet<&str> = batches
+            .iter()
+            .flat_map(|b| b.sessions.iter().map(|s| s.session_key.as_str()))
+            .collect();
+        let mut del_turns = tx.prepare_cached("DELETE FROM turns WHERE session_key = ?1")?;
+        let mut del_tools = tx.prepare_cached("DELETE FROM tool_calls WHERE session_key = ?1")?;
+        let mut del_session = tx.prepare_cached("DELETE FROM sessions WHERE session_key = ?1")?;
+        for sk in replaced {
+            del_turns.execute(params![sk])?;
+            del_tools.execute(params![sk])?;
+            // A reparse that finds no work in the session would leave its old total behind.
+            if !parsed.contains(sk) {
+                del_session.execute(params![sk])?;
             }
         }
+        Ok(())
+    }
 
+    fn apply_batch_in_tx(tx: &rusqlite::Transaction<'_>, batch: &ParseBatch) -> Result<()> {
         if !batch.turns.is_empty() {
             let mut stmt = tx.prepare_cached(
                 "INSERT INTO turns (

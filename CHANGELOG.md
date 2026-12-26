@@ -4,7 +4,9 @@
 
 ## 1.1.1 - 2026-12-26
 
-- Fixed `burnlog top` and the session list still showing old spend for forked Codex sessions that hold only history copied from their parent. The first refresh after updating reads every Codex log again.
+- Fixed `burnlog top` and the session list still showing old spend for forked Codex sessions that hold only history copied from their parent.
+- Fixed Codex sessions that continue in a second log. Reading either log again dropped the spend recorded in the other.
+- The first refresh after updating reads every Codex log again, so it takes longer than usual.
 
 ## 1.1.0 - 2026-12-26
 
