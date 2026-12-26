@@ -19,6 +19,7 @@ fn main() -> Result<()> {
         Commands::Weekly(args) => commands::analytics::run_rollup(&cfg, "weekly", &args),
         Commands::Monthly(args) => commands::analytics::run_rollup(&cfg, "monthly", &args),
         Commands::Session(args) => commands::analytics::run_rollup(&cfg, "session", &args),
+        Commands::Models(args) => commands::analytics::run_models(&cfg, &args),
         Commands::Blocks(args) => commands::analytics::run_blocks(&cfg, &args),
         Commands::Report {
             level,

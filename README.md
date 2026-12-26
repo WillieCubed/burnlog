@@ -50,7 +50,8 @@ Run `burnlog group` to assign unmapped folders interactively into `~/.config/bur
 
 Query commands accept shared filters `--since YYYY-MM-DD`, `--until YYYY-MM-DD`, `--device <id>`, `--source <harness>`, `--model <substr>`, `--include-undated`, `--no-refresh`, and `--format table|json|csv`.
 
-- `burnlog daily|weekly|monthly|session [--plan <name>]` — token spend and session rollups, with optional flat-fee plan utilization.
+- `burnlog daily|weekly|monthly|session [--breakdown] [--plan <name>]` — token spend and session rollups. `--breakdown` splits every row by model, and `--plan` adds flat-fee plan utilization.
+- `burnlog models` — spend, share, turns, and tokens for each model.
 - `burnlog blocks` — 5-hour billing window rollups and burn-rate projections.
 - `burnlog report --level org|product|repo [--manifest <path>]` — attributed spend report with reconciliation delta.
 - `burnlog top [--limit 20] [--manifest <path>]` — top most expensive sessions with their titles and project attribution.

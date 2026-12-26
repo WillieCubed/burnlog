@@ -9,6 +9,7 @@ use chrono::{DateTime, Datelike};
 use serde::Serialize;
 
 pub use crate::filter::QueryFilter;
+use crate::models::{ModelAccumulator, ModelRow};
 use crate::shared::filtered_deduped_sessions;
 
 /// Escape `\`, `%`, and `_` and wrap in `%...%` for case-insensitive SQL `LIKE ... ESCAPE '\'`.
@@ -154,6 +155,9 @@ pub struct RollupRow {
     pub unpriced_turns: usize,
     pub sources: Vec<String>,
     pub models: Vec<String>,
+    /// Spend per model in this row. Filled only by [`query_rollup_by_model`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub by_model: Vec<ModelRow>,
 }
 
 /// Full rollup payload with grand totals and optional flat-fee plan summary.
@@ -220,6 +224,7 @@ struct Acc {
     unpriced: usize,
     sources: BTreeSet<String>,
     models: BTreeSet<String>,
+    by_model: ModelAccumulator,
 }
 
 /// Compute `daily`, `weekly`, `monthly`, or `session` rollup directly from SQLite.
@@ -230,6 +235,28 @@ pub fn query_rollup(
     pricing: Option<&PricingResolver>,
     plan_name: Option<&str>,
 ) -> Result<RollupReport> {
+    rollup(store, granularity, filter, pricing, plan_name, false)
+}
+
+/// The same rollup as [`query_rollup`], with each row also split by model.
+pub fn query_rollup_by_model(
+    store: &IndexStore,
+    granularity: &str,
+    filter: &QueryFilter,
+    pricing: Option<&PricingResolver>,
+    plan_name: Option<&str>,
+) -> Result<RollupReport> {
+    rollup(store, granularity, filter, pricing, plan_name, true)
+}
+
+fn rollup(
+    store: &IndexStore,
+    granularity: &str,
+    filter: &QueryFilter,
+    pricing: Option<&PricingResolver>,
+    plan_name: Option<&str>,
+    by_model: bool,
+) -> Result<RollupReport> {
     let deduped = filtered_deduped_sessions(store, filter)?;
     let allowed_sessions: HashSet<String> = deduped.into_iter().map(|s| s.session_key).collect();
     let tf = SqlTurnFilter::from_query(filter);
@@ -238,7 +265,7 @@ pub fn query_rollup(
                 t.model, t.timestamp_ms,
                 t.input_tokens, t.output_tokens, t.cache_read_tokens,
                 t.cache_write_5m_tokens, t.cache_write_1h_tokens, t.reasoning_tokens,
-                t.cost_usd, t.is_unpriced, t.request_key
+                t.cost_usd, t.is_unpriced, t.request_key, s.is_local_model
          FROM turns t
          JOIN sessions s ON s.session_key = t.session_key
          {}
@@ -273,12 +300,23 @@ pub fn query_rollup(
             r.get::<_, f64>(11)?,
             r.get::<_, i32>(12)? != 0,
             r.get::<_, Option<String>>(13)?,
+            r.get::<_, i32>(14)? != 0,
         ))
     })?;
 
     for row in rows {
-        let (sk, source, native_id, model, ts_ms, tokens, cost_usd, is_unpriced, request_key) =
-            row?;
+        let (
+            sk,
+            source,
+            native_id,
+            model,
+            ts_ms,
+            tokens,
+            cost_usd,
+            is_unpriced,
+            request_key,
+            is_local,
+        ) = row?;
         if !allowed_sessions.contains(&sk) {
             continue;
         }
@@ -308,6 +346,9 @@ pub fn query_rollup(
             acc.unpriced += 1;
         }
         acc.sources.insert(source.clone());
+        if by_model {
+            acc.by_model.record(&model, &tokens, cost_usd, is_local);
+        }
         acc.models.insert(model);
 
         let (sset, ssum) = by_source.entry(source).or_default();
@@ -334,6 +375,7 @@ pub fn query_rollup(
             unpriced_turns: acc.unpriced,
             sources: acc.sources.into_iter().collect(),
             models: acc.models.into_iter().collect(),
+            by_model: acc.by_model.finish().rows,
         })
         .collect();
 
@@ -567,6 +609,86 @@ fn format_iso(ts_ms: i64) -> String {
 mod tests {
     use super::*;
     use burnlog_core::{ParseBatch, SessionRecord, TurnRecord};
+
+    #[test]
+    fn model_breakdown_adds_up_to_each_row() {
+        const DAY_MS: i64 = 86_400_000;
+        let start = 1_760_000_000_000i64;
+        let mut store = IndexStore::open_in_memory().unwrap();
+        let session = |id: &str| SessionRecord {
+            session_key: format!("d:claude:{id}"),
+            device_id: "d".into(),
+            source: "claude".into(),
+            native_id: id.into(),
+            parent_session_key: None,
+            title_redacted: None,
+            cwd_primary: None,
+            org: None,
+            project: None,
+            repo: None,
+            started_at_ms: start,
+            ended_at_ms: start + DAY_MS,
+            duration_active_ms: 60_000,
+            total_cost_usd: 6.0,
+            is_local_model: false,
+            raw_extra_json: None,
+            work_mode: None,
+            user_prompts: 0,
+        };
+        let turn = |sess: &str, id: &str, model: &str, day: i64, cost: f64| TurnRecord {
+            session_key: format!("d:claude:{sess}"),
+            turn_id: id.into(),
+            parent_turn_id: None,
+            model: model.into(),
+            timestamp_ms: start + day * DAY_MS,
+            cwd: None,
+            tokens: TokenCounts {
+                input: 100,
+                cache_read: 900,
+                ..Default::default()
+            },
+            cost_usd: cost,
+            is_unpriced: false,
+            duration_ms: None,
+            is_sidechain: false,
+            request_key: Some(id.into()),
+        };
+        store
+            .upsert_parse_batch(&ParseBatch {
+                sessions: vec![session("s1"), session("s2")],
+                turns: vec![
+                    turn("s1", "r1", "model-a", 0, 3.0),
+                    turn("s1", "r2", "model-b", 0, 1.0),
+                    turn("s1", "r3", "model-b", 1, 2.0),
+                    // The same request copied into a second session counts once.
+                    turn("s2", "r1", "model-a", 0, 3.0),
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let filter = QueryFilter::default();
+        let report = query_rollup_by_model(&store, "daily", &filter, None, None).unwrap();
+        assert_eq!(report.rows.len(), 2);
+        for row in &report.rows {
+            let cost: f64 = row.by_model.iter().map(|m| m.cost_usd).sum();
+            assert!((cost - row.cost_usd).abs() < 1e-9);
+            assert_eq!(
+                row.by_model.iter().map(|m| m.turns).sum::<usize>(),
+                row.turns
+            );
+            assert_eq!(
+                row.by_model.iter().map(|m| m.tokens).sum::<u64>(),
+                row.total_tokens
+            );
+        }
+        let first_day = &report.rows[1];
+        assert_eq!(first_day.by_model[0].model, "model-a");
+        assert!((first_day.by_model[0].share_pct - 75.0).abs() < 1e-9);
+
+        let plain = query_rollup(&store, "daily", &filter, None, None).unwrap();
+        assert!(plain.rows.iter().all(|r| r.by_model.is_empty()));
+    }
 
     #[test]
     fn computes_blocks_rollup_and_statusline() {
