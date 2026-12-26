@@ -22,6 +22,16 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Build an immutable read-only SQLite URI with RFC 3986 escaping for URI delimiters.
+pub(crate) fn sqlite_immutable_uri(path: &Path) -> String {
+    let encoded = path
+        .to_string_lossy()
+        .replace('%', "%25")
+        .replace('?', "%3F")
+        .replace('#', "%23");
+    format!("file:{encoded}?mode=ro&immutable=1")
+}
+
 /// Open an external agent SQLite DB strictly read-only, falling back to immutable URI mode
 /// so live IDEs and CLIs holding locks do not block indexing.
 pub fn open_readonly_sqlite(path: &Path) -> Result<Connection> {
@@ -35,11 +45,7 @@ pub fn open_readonly_sqlite(path: &Path) -> Result<Connection> {
             return Ok(conn);
         }
     }
-    let encoded = path
-        .to_string_lossy()
-        .replace('%', "%25")
-        .replace('?', "%3F");
-    let uri = format!("file:{encoded}?mode=ro&immutable=1");
+    let uri = sqlite_immutable_uri(path);
     let uri_flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_URI
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -321,6 +327,47 @@ mod tests {
                 .is_empty()
         );
         drop(store);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn sqlite_immutable_uri_escapes_hash_question_and_percent() {
+        let path = Path::new("/tmp/dir #1/query?100%.db");
+        assert_eq!(
+            sqlite_immutable_uri(path),
+            "file:/tmp/dir %231/query%3F100%25.db?mode=ro&immutable=1"
+        );
+    }
+
+    #[test]
+    fn open_readonly_sqlite_handles_hash_in_filename() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "burnlog-uri-hash-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("agent#1?v%2.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch("CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (7);")
+                .unwrap();
+        }
+        let uri = sqlite_immutable_uri(&db_path);
+        let conn = Connection::open_with_flags(
+            uri,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap();
+        let val: i64 = conn.query_row("SELECT x FROM t", [], |r| r.get(0)).unwrap();
+        assert_eq!(val, 7);
+        drop(conn);
+        let ro = open_readonly_sqlite(&db_path).unwrap();
+        let val2: i64 = ro.query_row("SELECT x FROM t", [], |r| r.get(0)).unwrap();
+        assert_eq!(val2, 7);
+        drop(ro);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -1,5 +1,6 @@
 //! `burnlog-bundle-v1` zstd NDJSON archive serialization and import.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 
 use anyhow::{Context, Result};
@@ -99,13 +100,25 @@ pub fn export_bundle_zstd(
     serde_json::to_writer(&mut enc, &header)?;
     enc.write_all(b"\n")?;
 
-    let sessions = store.list_sessions(Some(device_id))?;
+    let sessions: Vec<_> = store
+        .list_sessions(Some(device_id))?
+        .into_iter()
+        .filter(|s| s.ended_at_ms >= since_cursor_ms || s.started_at_ms >= since_cursor_ms)
+        .collect();
+
+    let (mut turns_by_session, mut tools_by_session) = if sessions.is_empty() {
+        (HashMap::new(), HashMap::new())
+    } else {
+        (
+            load_turns_grouped(store, device_id, since_cursor_ms)?,
+            load_tool_calls_grouped(store, device_id, since_cursor_ms)?,
+        )
+    };
+
     for s in sessions {
-        if s.ended_at_ms < since_cursor_ms && s.started_at_ms < since_cursor_ms {
-            continue;
-        }
+        let sk = s.session_key.clone();
         let line = BundleLine::Session {
-            session_key: s.session_key.clone(),
+            session_key: sk.clone(),
             device_id: s.device_id,
             source: s.source,
             native_id: s.native_id,
@@ -123,50 +136,124 @@ pub fn export_bundle_zstd(
         serde_json::to_writer(&mut enc, &line)?;
         enc.write_all(b"\n")?;
 
-        for t in store.list_turns_for_session(&s.session_key)? {
-            let tline = BundleLine::Turn {
-                session_key: t.session_key,
-                turn_id: t.turn_id,
-                parent_turn_id: t.parent_turn_id,
-                model: t.model,
-                timestamp_ms: t.timestamp_ms,
-                cwd: t.cwd,
-                tokens: t.tokens,
-                cost_usd: t.cost_usd,
-                is_unpriced: t.is_unpriced,
-                duration_ms: t.duration_ms,
-                is_sidechain: t.is_sidechain,
-                request_key: t.request_key,
-            };
-            serde_json::to_writer(&mut enc, &tline)?;
-            enc.write_all(b"\n")?;
+        if let Some(turns) = turns_by_session.remove(&sk) {
+            for tline in turns {
+                serde_json::to_writer(&mut enc, &tline)?;
+                enc.write_all(b"\n")?;
+            }
         }
-        for tc in store.list_tool_calls_for_session(&s.session_key)? {
-            let cline = BundleLine::ToolCall {
-                session_key: tc.session_key,
-                turn_id: tc.turn_id,
-                call_id: tc.call_id,
-                tool_name: tc.tool_name,
-                category: tc.category,
-                timestamp_ms: tc.timestamp_ms,
-                duration_ms: tc.duration_ms,
-                input_bytes: tc.input_bytes,
-                output_bytes: tc.output_bytes,
-                image_bytes: tc.image_bytes,
-                est_injected_tokens: tc.est_injected_tokens,
-                is_error: tc.is_error,
-                is_ci_poll: tc.is_ci_poll,
-                is_ci_log: tc.is_ci_log,
-                is_sleep_wait: tc.is_sleep_wait,
-            };
-            serde_json::to_writer(&mut enc, &cline)?;
-            enc.write_all(b"\n")?;
+        if let Some(calls) = tools_by_session.remove(&sk) {
+            for cline in calls {
+                serde_json::to_writer(&mut enc, &cline)?;
+                enc.write_all(b"\n")?;
+            }
         }
     }
 
     let compressed = enc.finish()?;
     let hash = blake3::hash(&compressed).to_hex().to_string();
     Ok((compressed, hash))
+}
+
+fn load_turns_grouped(
+    store: &IndexStore,
+    device_id: &str,
+    since_cursor_ms: i64,
+) -> Result<HashMap<String, Vec<BundleLine>>> {
+    let mut stmt = store.conn().prepare(
+        "SELECT t.session_key, t.turn_id, t.parent_turn_id, t.model, t.timestamp_ms, t.cwd,
+                t.input_tokens, t.output_tokens, t.cache_read_tokens,
+                t.cache_write_5m_tokens, t.cache_write_1h_tokens, t.reasoning_tokens,
+                t.cost_usd, t.is_unpriced, t.duration_ms, t.is_sidechain, t.request_key
+         FROM turns t
+         INNER JOIN sessions s ON s.session_key = t.session_key
+         WHERE s.device_id = ?1
+           AND (s.ended_at_ms >= ?2 OR s.started_at_ms >= ?2)
+         ORDER BY t.session_key ASC, t.timestamp_ms ASC, t.turn_id ASC",
+    )?;
+    let mut grouped: HashMap<String, Vec<BundleLine>> = HashMap::new();
+    let rows = stmt.query_map((device_id, since_cursor_ms), |row| {
+        let session_key: String = row.get(0)?;
+        Ok(BundleLine::Turn {
+            session_key,
+            turn_id: row.get(1)?,
+            parent_turn_id: row.get(2)?,
+            model: row.get(3)?,
+            timestamp_ms: row.get(4)?,
+            cwd: row.get(5)?,
+            tokens: TokenCounts {
+                input: row.get::<_, i64>(6)?.max(0) as u64,
+                output: row.get::<_, i64>(7)?.max(0) as u64,
+                cache_read: row.get::<_, i64>(8)?.max(0) as u64,
+                cache_write_5m: row.get::<_, i64>(9)?.max(0) as u64,
+                cache_write_1h: row.get::<_, i64>(10)?.max(0) as u64,
+                reasoning: row.get::<_, i64>(11)?.max(0) as u64,
+            },
+            cost_usd: row.get(12)?,
+            is_unpriced: row.get::<_, i32>(13)? != 0,
+            duration_ms: row.get::<_, Option<i64>>(14)?.map(|v| v.max(0) as u64),
+            is_sidechain: row.get::<_, i32>(15)? != 0,
+            request_key: row.get(16)?,
+        })
+    })?;
+    for r in rows {
+        let line = r?;
+        if let BundleLine::Turn {
+            ref session_key, ..
+        } = line
+        {
+            grouped.entry(session_key.clone()).or_default().push(line);
+        }
+    }
+    Ok(grouped)
+}
+
+fn load_tool_calls_grouped(
+    store: &IndexStore,
+    device_id: &str,
+    since_cursor_ms: i64,
+) -> Result<HashMap<String, Vec<BundleLine>>> {
+    let mut stmt = store.conn().prepare(
+        "SELECT tc.session_key, tc.turn_id, tc.call_id, tc.tool_name, tc.category, tc.timestamp_ms,
+                tc.duration_ms, tc.input_bytes, tc.output_bytes, tc.image_bytes, tc.est_injected_tokens,
+                tc.is_error, tc.is_ci_poll, tc.is_ci_log, tc.is_sleep_wait
+         FROM tool_calls tc
+         INNER JOIN sessions s ON s.session_key = tc.session_key
+         WHERE s.device_id = ?1
+           AND (s.ended_at_ms >= ?2 OR s.started_at_ms >= ?2)
+         ORDER BY tc.session_key ASC, tc.timestamp_ms ASC, tc.call_id ASC",
+    )?;
+    let mut grouped: HashMap<String, Vec<BundleLine>> = HashMap::new();
+    let rows = stmt.query_map((device_id, since_cursor_ms), |row| {
+        let session_key: String = row.get(0)?;
+        Ok(BundleLine::ToolCall {
+            session_key,
+            turn_id: row.get(1)?,
+            call_id: row.get(2)?,
+            tool_name: row.get(3)?,
+            category: row.get(4)?,
+            timestamp_ms: row.get(5)?,
+            duration_ms: row.get::<_, Option<i64>>(6)?.map(|v| v.max(0) as u64),
+            input_bytes: row.get::<_, i64>(7)?.max(0) as u64,
+            output_bytes: row.get::<_, i64>(8)?.max(0) as u64,
+            image_bytes: row.get::<_, i64>(9)?.max(0) as u64,
+            est_injected_tokens: row.get::<_, i64>(10)?.max(0) as u64,
+            is_error: row.get::<_, i32>(11)? != 0,
+            is_ci_poll: row.get::<_, i32>(12)? != 0,
+            is_ci_log: row.get::<_, i32>(13)? != 0,
+            is_sleep_wait: row.get::<_, i32>(14)? != 0,
+        })
+    })?;
+    for r in rows {
+        let line = r?;
+        if let BundleLine::ToolCall {
+            ref session_key, ..
+        } = line
+        {
+            grouped.entry(session_key.clone()).or_default().push(line);
+        }
+    }
+    Ok(grouped)
 }
 
 /// Import a zstd-compressed `burnlog-bundle-v1` archive into SQLite atomically.
@@ -403,5 +490,150 @@ mod tests {
         assert_eq!(sum.turns, 1);
         assert_eq!(sum.tool_calls, 1);
         assert_eq!(dst.list_sessions(Some("dev-a")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn bulk_export_groups_multiple_sessions_and_filters_cursor_and_device() {
+        let mut src = IndexStore::open_in_memory().unwrap();
+        src.upsert_parse_batch(&ParseBatch {
+            sessions: vec![
+                SessionRecord {
+                    session_key: "dev-a:claude:old".into(),
+                    device_id: "dev-a".into(),
+                    source: "claude".into(),
+                    native_id: "old".into(),
+                    parent_session_key: None,
+                    title_redacted: None,
+                    cwd_primary: None,
+                    org: None,
+                    project: None,
+                    repo: None,
+                    started_at_ms: 100,
+                    ended_at_ms: 200,
+                    duration_active_ms: 100,
+                    total_cost_usd: 0.5,
+                    is_local_model: false,
+                    raw_extra_json: None,
+                    work_mode: None,
+                    user_prompts: 0,
+                },
+                SessionRecord {
+                    session_key: "dev-a:claude:new".into(),
+                    device_id: "dev-a".into(),
+                    source: "claude".into(),
+                    native_id: "new".into(),
+                    parent_session_key: None,
+                    title_redacted: None,
+                    cwd_primary: None,
+                    org: None,
+                    project: None,
+                    repo: None,
+                    started_at_ms: 1000,
+                    ended_at_ms: 2000,
+                    duration_active_ms: 1000,
+                    total_cost_usd: 1.0,
+                    is_local_model: false,
+                    raw_extra_json: None,
+                    work_mode: None,
+                    user_prompts: 0,
+                },
+                SessionRecord {
+                    session_key: "dev-b:claude:other".into(),
+                    device_id: "dev-b".into(),
+                    source: "claude".into(),
+                    native_id: "other".into(),
+                    parent_session_key: None,
+                    title_redacted: None,
+                    cwd_primary: None,
+                    org: None,
+                    project: None,
+                    repo: None,
+                    started_at_ms: 1000,
+                    ended_at_ms: 2000,
+                    duration_active_ms: 1000,
+                    total_cost_usd: 9.0,
+                    is_local_model: false,
+                    raw_extra_json: None,
+                    work_mode: None,
+                    user_prompts: 0,
+                },
+            ],
+            turns: vec![
+                TurnRecord {
+                    session_key: "dev-a:claude:old".into(),
+                    turn_id: "t-old".into(),
+                    parent_turn_id: None,
+                    model: "model-a".into(),
+                    timestamp_ms: 150,
+                    cwd: None,
+                    tokens: TokenCounts::default(),
+                    cost_usd: 0.5,
+                    is_unpriced: false,
+                    duration_ms: None,
+                    is_sidechain: false,
+                    request_key: None,
+                },
+                TurnRecord {
+                    session_key: "dev-a:claude:new".into(),
+                    turn_id: "t-new-1".into(),
+                    parent_turn_id: None,
+                    model: "model-a".into(),
+                    timestamp_ms: 1100,
+                    cwd: None,
+                    tokens: TokenCounts::default(),
+                    cost_usd: 0.4,
+                    is_unpriced: false,
+                    duration_ms: None,
+                    is_sidechain: false,
+                    request_key: None,
+                },
+                TurnRecord {
+                    session_key: "dev-a:claude:new".into(),
+                    turn_id: "t-new-2".into(),
+                    parent_turn_id: None,
+                    model: "model-a".into(),
+                    timestamp_ms: 1200,
+                    cwd: None,
+                    tokens: TokenCounts::default(),
+                    cost_usd: 0.6,
+                    is_unpriced: false,
+                    duration_ms: None,
+                    is_sidechain: false,
+                    request_key: None,
+                },
+            ],
+            tool_calls: vec![ToolCallRecord {
+                session_key: "dev-a:claude:new".into(),
+                turn_id: "t-new-1".into(),
+                call_id: "c1".into(),
+                tool_name: "Read".into(),
+                category: "read".into(),
+                timestamp_ms: 1150,
+                duration_ms: None,
+                input_bytes: 10,
+                output_bytes: 20,
+                image_bytes: 0,
+                est_injected_tokens: 5,
+                is_error: false,
+                is_ci_poll: false,
+                is_ci_log: false,
+                is_sleep_wait: false,
+                git_commit_sha: None,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        let (compressed, _) = export_bundle_zstd(&src, "dev-a", 500).unwrap();
+        let mut dst = IndexStore::open_in_memory().unwrap();
+        let sum = import_bundle_zstd(&mut dst, &compressed).unwrap();
+        assert_eq!(sum.sessions, 1);
+        assert_eq!(sum.turns, 2);
+        assert_eq!(sum.tool_calls, 1);
+        assert!(dst.list_sessions(Some("dev-b")).unwrap().is_empty());
+        let turns = dst.list_turns_for_session("dev-a:claude:new").unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].turn_id, "t-new-1");
+        assert_eq!(turns[1].turn_id, "t-new-2");
     }
 }
