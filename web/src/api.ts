@@ -150,18 +150,25 @@ export interface BloatResp {
 
 export interface RoiResp {
   repos_scanned: number;
+  projects_total: number;
   total_spend_usd: number;
+  total_all_spend_usd: number;
+  total_active_hours: number;
   total_commits: number;
   total_merged_prs: number;
   rows: {
     repo_label: string;
+    is_git_repo: boolean;
     sessions: number;
     spend_usd: number;
+    active_hours: number;
     commits: number;
     merged_prs: number;
     net_loc: number;
     cost_per_commit: number | null;
     cost_per_100_loc: number | null;
+    cost_per_merged_pr: number | null;
+    cost_per_hour: number | null;
   }[];
 }
 
