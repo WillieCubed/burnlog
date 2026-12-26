@@ -48,6 +48,7 @@ import {
   IconLaptop,
   IconLayers,
   IconMaximize,
+  IconMinimize,
   IconPanelRight,
   IconRefresh,
   IconSearch,
@@ -167,6 +168,8 @@ export function App() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailExpanded, setDetailExpanded] = useState(false);
   const [paneDismissed, setPaneDismissed] = useState(false);
+  const [spendMapImmersive, setSpendMapImmersive] = useState(false);
+  const [immersiveReturnTab, setImmersiveReturnTab] = useState<Tab>("projects");
   const [tools, setTools] = useState<ToolsResp | null>(null);
   const [bloat, setBloat] = useState<BloatResp | null>(null);
   const [audit, setAudit] = useState<AuditResp | null>(null);
@@ -342,24 +345,73 @@ export function App() {
     }
   }
 
+  function openSpendMapImmersive(fromTab: Tab) {
+    setImmersiveReturnTab(fromTab);
+    setTab("projects");
+    setSpendMapImmersive(true);
+    window.location.hash = "#/spend-map";
+  }
+
+  function exitSpendMapImmersive() {
+    setSpendMapImmersive(false);
+    setTab(immersiveReturnTab);
+    if (window.location.hash === "#/spend-map") {
+      window.history.replaceState(null, "", "#/");
+    }
+  }
+
   useEffect(() => {
     const syncFromHash = () => {
       const hash = window.location.hash;
       const match = hash.match(/^#\/sessions\/(.+)$/);
       if (match) {
         const key = decodeURIComponent(match[1]);
+        setSpendMapImmersive(false);
         setTab("sessions");
         setPaneDismissed(false);
         setDetailExpanded(true);
         void loadSessionDetail(key);
+      } else if (hash === "#/spend-map") {
+        setDetailExpanded(false);
+        setTab("projects");
+        setSpendMapImmersive(true);
       } else {
         setDetailExpanded(false);
+        setSpendMapImmersive(false);
       }
     };
     syncFromHash();
     window.addEventListener("hashchange", syncFromHash);
     return () => window.removeEventListener("hashchange", syncFromHash);
   }, []);
+
+  useEffect(() => {
+    if (!spendMapImmersive) return;
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (e.key === "Escape") {
+        exitSpendMapImmersive();
+      } else if (
+        e.key === "Backspace" &&
+        tag !== "INPUT" &&
+        tag !== "TEXTAREA" &&
+        tag !== "SELECT" &&
+        projectScope
+      ) {
+        e.preventDefault();
+        const parts = projectScope.slice(0, -1).split("/").filter(Boolean);
+        if (parts.length <= 1) {
+          setProjectScope(null);
+          setLevel("org");
+        } else {
+          setProjectScope(`${parts.slice(0, -1).join("/")}/`);
+          setLevel("product");
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [spendMapImmersive, projectScope, immersiveReturnTab]);
 
   useEffect(() => {
     if (!detailExpanded) return;
@@ -378,11 +430,15 @@ export function App() {
   }
 
   function jumpToSessions(query: string, sinceDate?: string, untilDate?: string) {
+    setSpendMapImmersive(false);
     setSearch(query);
     if (sinceDate !== undefined) setSince(sinceDate);
     if (untilDate !== undefined) setUntil(untilDate);
     setDetailExpanded(false);
     setPaneDismissed(false);
+    if (window.location.hash === "#/spend-map") {
+      window.history.replaceState(null, "", "#/sessions");
+    }
     setTab("sessions");
   }
 
@@ -420,7 +476,7 @@ export function App() {
   );
 
   return (
-    <>
+    <div class={spendMapImmersive ? "app-root is-immersive" : "app-root"}>
       <header class="topbar">
         <div class="topbar-inner">
           <div class="brand">
@@ -578,6 +634,7 @@ export function App() {
             globalSince={since}
             onToggleSource={(name) => setSource((prev) => (prev === name ? "" : name))}
             onOpenDay={(s, u) => jumpToSessions("", s, u)}
+            onExpandSpendMap={() => openSpendMapImmersive("overview")}
             onDrillProject={(orgKey, productKey) => {
               if (productKey) {
                 setProjectScope(`${productKey}/`);
@@ -596,6 +653,15 @@ export function App() {
             tree={projectTree}
             scopePrefix={projectScope}
             copiedPath={copiedPath}
+            immersive={spendMapImmersive}
+            activePreset={activePreset}
+            onToggleImmersive={() =>
+              spendMapImmersive ? exitSpendMapImmersive() : openSpendMapImmersive("projects")
+            }
+            onSelectPreset={(days) => {
+              setSince(days === null ? "" : dateDaysAgo(days));
+              setUntil("");
+            }}
             onCopy={copySnippet}
             onSelectNode={(kind, key) => {
               if (kind === "org") {
@@ -660,7 +726,7 @@ export function App() {
           />
         )}
       </main>
-    </>
+    </div>
   );
 }
 
@@ -676,6 +742,7 @@ function OverviewView({
   globalSince,
   onToggleSource,
   onOpenDay,
+  onExpandSpendMap,
   onDrillProject,
 }: {
   data: SummaryResp;
@@ -685,6 +752,7 @@ function OverviewView({
   globalSince: string;
   onToggleSource: (name: string) => void;
   onOpenDay: (since: string, until: string) => void;
+  onExpandSpendMap: () => void;
   onDrillProject: (orgKey: string, productKey?: string) => void;
 }) {
 
@@ -845,7 +913,18 @@ function OverviewView({
       {(sunburstOrgs.length > 0 || tokenMix.total > 0) && (
         <div class="two-col-even">
           <div class="card">
-            <h2 class="panel-title">Spend map</h2>
+            <div class="panel-head">
+              <h2 class="panel-title">Spend map</h2>
+              <button
+                type="button"
+                class="icon-btn icon-btn-sm"
+                aria-label="Expand spend map"
+                title="Expand spend map"
+                onClick={onExpandSpendMap}
+              >
+                <IconMaximize size={15} />
+              </button>
+            </div>
             {sunburstOrgs.length > 0 ? (
               <SunburstChart
                 orgs={sunburstOrgs}
@@ -922,6 +1001,10 @@ function ProjectsView({
   tree,
   scopePrefix,
   copiedPath,
+  immersive,
+  activePreset,
+  onToggleImmersive,
+  onSelectPreset,
   onCopy,
   onSelectNode,
   onDrill,
@@ -932,6 +1015,10 @@ function ProjectsView({
   tree: { org: ProjectsResp; product: ProjectsResp; repo: ProjectsResp } | null;
   scopePrefix: string | null;
   copiedPath: string | null;
+  immersive: boolean;
+  activePreset: string | null;
+  onToggleImmersive: () => void;
+  onSelectPreset: (days: number | null) => void;
   onCopy: (p: string) => void;
   onSelectNode: (kind: "org" | "product" | "repo", key: string) => void;
   onDrill: (rowKey: string) => void;
@@ -1071,62 +1158,133 @@ function ProjectsView({
         ? "Products"
         : "Repositories";
 
-  return (
-    <div class="section-stack">
-      <div class="card">
-        <div class="panel-head">
-          <div class="breadcrumbs" aria-label="Project hierarchy">
+  const scopedTotal = useMemo(() => rows.reduce((acc, r) => acc + r.cost_usd, 0), [rows]);
+  const scopedSessions = useMemo(() => rows.reduce((acc, r) => acc + r.sessions, 0), [rows]);
+
+  const breadcrumbs = (
+    <div class="breadcrumbs" aria-label="Project hierarchy">
+      <button
+        type="button"
+        class={data.level === "org" && !scopePrefix ? "crumb-btn current" : "crumb-btn"}
+        onClick={onClearScope}
+      >
+        {rootLabel}
+      </button>
+      {scopeParts.map((part, idx) => {
+        const isLast = idx === scopeParts.length - 1;
+        const prefix = `${scopeParts.slice(0, idx + 1).join("/")}/`;
+        const displayPart =
+          idx === 0 ? (orgLabelMap.get(part) ?? formatSlugName(part)) : formatSlugName(part);
+        return (
+          <>
+            <span class="crumb-sep" aria-hidden="true">›</span>
             <button
+              key={prefix}
               type="button"
-              class={data.level === "org" && !scopePrefix ? "crumb-btn current" : "crumb-btn"}
-              onClick={onClearScope}
+              class={isLast ? "crumb-btn current" : "crumb-btn"}
+              onClick={isLast ? undefined : () => onJumpLevel("product", prefix)}
             >
-              {rootLabel}
+              {displayPart}
             </button>
-            {scopeParts.map((part, idx) => {
-              const isLast = idx === scopeParts.length - 1;
-              const prefix = `${scopeParts.slice(0, idx + 1).join("/")}/`;
-              const displayPart = idx === 0 ? (orgLabelMap.get(part) ?? formatSlugName(part)) : formatSlugName(part);
-              return (
-                <>
-                  <span class="crumb-sep" aria-hidden="true">›</span>
+          </>
+        );
+      })}
+    </div>
+  );
+
+  const readoutText = hoveredNode ? (
+    <span class="chart-readout">
+      <strong>{hoveredNode.pathLabel}</strong> · {fmtUsd(hoveredNode.value)} (
+      {hoveredNode.sharePct.toFixed(1)}%) · {fmtNum(hoveredNode.sessions)} sessions
+      {immersive ? ` · ${fmtTok(hoveredNode.tokens)} tokens` : ""}
+    </span>
+  ) : hoveredRow ? (
+    <span class="chart-readout">
+      <strong>{splitScopedLabel(hoveredRow.label, orgLabelMap).primary}</strong> ·{" "}
+      {fmtUsd(hoveredRow.cost_usd)} ({hoveredRow.share_pct.toFixed(1)}%) ·{" "}
+      {fmtNum(hoveredRow.sessions)} sessions
+    </span>
+  ) : immersive ? (
+    <span class="chart-readout">
+      <strong>{fmtUsd(scopedTotal)}</strong> · {fmtNum(rows.length)}{" "}
+      {tableTitle.toLowerCase()} · {fmtNum(scopedSessions)} sessions
+    </span>
+  ) : null;
+
+  return (
+    <div class={immersive ? "section-stack is-immersive" : "section-stack"}>
+      <div class={immersive ? "card spend-map-card immersive" : "card spend-map-card"}>
+        {immersive ? (
+          <div class="spend-map-bar">
+            <div class="spend-map-bar-left">
+              <button
+                type="button"
+                class="btn btn-compact"
+                onClick={onToggleImmersive}
+              >
+                <IconArrowLeft size={14} />
+                <span>Exit</span>
+              </button>
+              {breadcrumbs}
+            </div>
+            <div class="spend-map-bar-right">
+              {readoutText}
+              <div class="segmented" role="group" aria-label="Date range">
+                {RANGE_PRESETS.map((p) => (
                   <button
-                    key={prefix}
+                    key={p.label}
                     type="button"
-                    class={isLast ? "crumb-btn current" : "crumb-btn"}
-                    onClick={
-                      isLast
-                        ? undefined
-                        : () => onJumpLevel("product", prefix)
-                    }
+                    aria-pressed={activePreset === p.label}
+                    class={activePreset === p.label ? "active" : ""}
+                    onClick={() => onSelectPreset(p.days)}
                   >
-                    {displayPart}
+                    {p.label}
                   </button>
-                </>
-              );
-            })}
+                ))}
+              </div>
+              <button
+                type="button"
+                class="icon-btn icon-btn-sm"
+                aria-label="Exit immersive spend map"
+                title="Exit full screen (Esc)"
+                onClick={onToggleImmersive}
+              >
+                <IconMinimize size={15} />
+              </button>
+            </div>
           </div>
-          <div class="panel-head-actions">
-            {hoveredNode ? (
-              <span class="chart-readout">
-                <strong>{hoveredNode.pathLabel}</strong> · {fmtUsd(hoveredNode.value)} ({hoveredNode.sharePct.toFixed(1)}%) · {fmtNum(hoveredNode.sessions)} sessions
-              </span>
-            ) : hoveredRow ? (
-              <span class="chart-readout">
-                <strong>{splitScopedLabel(hoveredRow.label, orgLabelMap).primary}</strong> · {fmtUsd(hoveredRow.cost_usd)} ({hoveredRow.share_pct.toFixed(1)}%) · {fmtNum(hoveredRow.sessions)} sessions
-              </span>
-            ) : null}
+        ) : (
+          <div class="panel-head">
+            {breadcrumbs}
+            <div class="panel-head-actions">
+              {readoutText}
+              <button
+                type="button"
+                class="icon-btn icon-btn-sm"
+                aria-label="Expand spend map"
+                title="Expand spend map"
+                onClick={onToggleImmersive}
+              >
+                <IconMaximize size={15} />
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         <TreemapChart
           nodes={treemapNodes}
           hoveredKey={activeHoverKey}
+          immersive={immersive}
+          zoomKey={`${data.level}:${scopePrefix ?? "root"}`}
           onHover={setHoveredNode}
           onSelect={(node) => onSelectNode(node.kind, node.key)}
         />
       </div>
 
+      <div
+        class={immersive ? "projects-secondary is-hidden" : "projects-secondary"}
+        aria-hidden={immersive || undefined}
+      >
       <div class="card">
         <div class="panel-head">
           <h2 class="panel-title">{tableTitle}</h2>
@@ -1273,6 +1431,7 @@ function ProjectsView({
           </table>
         </div>
       )}
+      </div>
     </div>
   );
 }
