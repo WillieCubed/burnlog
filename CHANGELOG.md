@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 1.3.0 - 2026-12-26
+
+- Grouped web searches and page fetches under Web research and MCP calls by connector name, including on existing indexes.
+- Stopped counting generic log reads and container logs as CI waste; CI lines now appear only when CI calls exist.
+- Added `project` and `folder` level names alongside `product` and `repo`, and removed the fixed work-mode breakdown from Projects.
+- Added cost per active hour and cost per message to `burnlog roi` and Outcomes for every project, hiding commit and PR views when no git repos match.
+- Added `burnlog outcome list` and `burnlog outcome remove` to manage recorded non-git deliverables.
+- Added schema v3 storing extracted shell program names (never arguments) and keeping them out of sync bundles by default.
+- Added `~/.config/burnlog/rules.toml` for `[collect]` skips, `[time]` (`idle_minutes`, `timezone`), `[[label]]` rules, and `[[category]]` rules checked before built-in defaults.
+- Added `burnlog rules`, `burnlog label`, `burnlog report --by label`, and `burnlog tools --other`.
+- Updated the web UI with `[collect]` skip notices on Overview, a `Labels` view alongside `Spend map` on Projects, `custom` category badges and rule names on Context & Tools, an `Unnamed shell programs` table, and label pills and program names in Session details.
+- Fit the `Cost by tool` table on narrow phone screens by moving `Payload` into each expanded category row.
+- Added `scripts/setup-homebrew-bump.sh` to interactively configure automatic Homebrew formula updates on future stable tags.
+
 ## 1.2.1 - 2026-12-26
 
 - You can bookmark, reload, and share a link to any page.
