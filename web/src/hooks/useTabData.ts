@@ -4,6 +4,7 @@ import {
   BloatResp,
   DevicesResp,
   InsightsResp,
+  LabelsResp,
   OutcomesResp,
   ProjectsResp,
   ProjectsTreeResp,
@@ -111,6 +112,7 @@ export function useTabData({
     null,
   );
   const [outcomes, setOutcomes] = useState<OutcomesResp | null>(null);
+  const [labelsState, setLabelsState] = useState<{ qs: string; data: LabelsResp } | null>(null);
   const [syncingPrs, setSyncingPrs] = useState(false);
 
   const reqIdRef = useRef(0);
@@ -124,6 +126,7 @@ export function useTabData({
   qsRef.current = qs;
 
   const insights = insightsState && insightsState.qs === qs ? insightsState.data : null;
+  const labels = labelsState && labelsState.qs === qs ? labelsState.data : null;
 
   const orgLabelsSizeRef = useRef(orgLabels.size);
   orgLabelsSizeRef.current = orgLabels.size;
@@ -173,7 +176,9 @@ export function useTabData({
     async (active: Tab, force = false) => {
       if (active === "projects" && !force && projectTree && projectTree.qs === qs) {
         setProjects(projectTree[level]);
-        if (insightsState && insightsState.qs === qs) {
+        const needInsights = !insightsState || insightsState.qs !== qs;
+        const needLabels = !labelsState || labelsState.qs !== qs;
+        if (!needInsights && !needLabels) {
           setLoading(false);
           setError(null);
           return;
@@ -185,9 +190,17 @@ export function useTabData({
         setLoading(false);
         setError(null);
         try {
-          const ins = await getJson<InsightsResp>(`/api/v1/insights${qs}`, controller.signal);
+          const [ins, lbl] = await Promise.all([
+            needInsights
+              ? getJson<InsightsResp>(`/api/v1/insights${qs}`, controller.signal)
+              : Promise.resolve(null),
+            needLabels
+              ? getJson<LabelsResp>(`/api/v1/labels${qs}`, controller.signal)
+              : Promise.resolve(null),
+          ]);
           if (reqId === reqIdRef.current && !controller.signal.aborted) {
-            setInsightsState({ qs, data: ins });
+            if (ins) setInsightsState({ qs, data: ins });
+            if (lbl) setLabelsState({ qs, data: lbl });
           }
         } catch (e) {
           if (!isAbortError(e) && reqId === reqIdRef.current) {
@@ -220,15 +233,17 @@ export function useTabData({
             recordOrgLabels(tree.org);
           }
         } else if (active === "projects") {
-          const [tree, ins] = await Promise.all([
+          const [tree, ins, lbl] = await Promise.all([
             getJson<ProjectsTreeResp>(`/api/v1/projects/tree${qs}`, controller.signal),
             getJson<InsightsResp>(`/api/v1/insights${qs}`, controller.signal),
+            getJson<LabelsResp>(`/api/v1/labels${qs}`, controller.signal),
           ]);
           if (reqId === reqIdRef.current && !controller.signal.aborted) {
             const nextTree: ProjectTree = { qs, ...tree };
             setProjectTree(nextTree);
             setProjects(nextTree[level]);
             setInsightsState({ qs, data: ins });
+            setLabelsState({ qs, data: lbl });
             recordOrgLabels(tree.org);
           }
         } else if (active === "sessions") {
@@ -293,7 +308,7 @@ export function useTabData({
         }
       }
     },
-    [abortInFlight, buildSessionsUrl, insightsState, level, projectTree, qs, recordOrgLabels],
+    [abortInFlight, buildSessionsUrl, insightsState, labelsState, level, projectTree, qs, recordOrgLabels],
   );
 
   // Scoped per-tab fetch effects avoid refetching unrelated tabs when session filters or level change.
@@ -411,6 +426,7 @@ export function useTabData({
       if (!res.ok) throw new Error(`Refresh failed (${res.status})`);
       setProjectTree(null);
       setInsightsState(null);
+      setLabelsState(null);
       await loadTab(tab, true);
     } catch (e) {
       if (!isAbortError(e)) {
@@ -475,6 +491,7 @@ export function useTabData({
     devices,
     insights,
     outcomes,
+    labels,
     syncingPrs,
     loadMoreSessions,
     syncRoiPrs,

@@ -42,6 +42,7 @@ export interface SummaryResp {
   by_source: Record<string, SourceSummary>;
   hours: HoursReport;
   daily: DailyRow[];
+  skipped_notice?: string | null;
 }
 
 export interface AttributionRow {
@@ -101,6 +102,7 @@ export interface MessageCosts {
 export interface SessionDetailResp {
   session_key: string;
   title: string | null;
+  labels?: string[];
   /** Null when the agent's log is not on this device or burnlog cannot read its messages. */
   message_costs: MessageCosts | null;
   turns: {
@@ -121,12 +123,22 @@ export interface SessionDetailResp {
     call_id: string;
     turn_id: string;
     tool_name: string;
+    program?: string | null;
     category: string;
+    rule_name?: string;
+    is_user_rule?: boolean;
     output_bytes: number;
     image_bytes: number;
     duration_ms: number | null;
     is_error: boolean;
   }[];
+}
+
+export interface UnnamedProgramRow {
+  program: string;
+  cost_usd: number;
+  share_pct: number;
+  calls: number;
 }
 
 export interface ToolsResp {
@@ -142,6 +154,9 @@ export interface ToolsResp {
   ci_plus_build_share_pct: number;
   categories: {
     category: string;
+    rule_name?: string;
+    is_user_rule?: boolean;
+    is_waste?: boolean;
     cost_usd: number;
     share_pct: number;
     calls: number;
@@ -150,6 +165,7 @@ export interface ToolsResp {
     output_mb: number;
     image_mb: number;
   }[];
+  other_programs?: UnnamedProgramRow[];
 }
 
 export interface BloatResp {
@@ -161,11 +177,55 @@ export interface BloatResp {
   conservation_delta_usd: number;
   by_category: {
     category: string;
+    rule_name?: string;
+    is_user_rule?: boolean;
+    is_waste?: boolean;
     attributed_bloat_usd: number;
     share_of_total_pct: number;
     calls: number;
     injected_mb: number;
     avg_bloat_per_call_usd: number;
+  }[];
+}
+
+export interface LabelsResp {
+  total_sessions: number;
+  total_turns: number;
+  total_tokens: number;
+  total_messages: number;
+  total_active_hours: number;
+  total_cost_usd: number;
+  overlapping: boolean;
+  skipped_notice?: string | null;
+  rows: {
+    label: string;
+    is_user_label: boolean;
+    sessions: number;
+    turns: number;
+    tokens: number;
+    messages: number;
+    active_hours: number;
+    spend_usd: number;
+    context_cost_usd: number;
+    share_pct: number;
+  }[];
+}
+
+export interface RulesResp {
+  path: string;
+  idle_minutes: number;
+  timezone: string;
+  skipped_notice?: string | null;
+  collect: { skip_agents: string[]; skip_folders: string[] };
+  labels: { name: string; folders: string[]; titles: string[]; sessions: string[] }[];
+  rules: {
+    name: string;
+    category: string;
+    source: string;
+    is_user_rule: boolean;
+    is_waste: boolean;
+    programs: string[];
+    tools: string[];
   }[];
 }
 

@@ -154,7 +154,7 @@ export function BloatView({
           Waiting: <strong>{fmtUsd(tools.sleep_wait_usd)}</strong> (
           {tools.sleep_wait_share_pct.toFixed(1)}%) · Errors:{" "}
           <strong>{fmtUsd(tools.error_usd)}</strong> ({tools.error_share_pct.toFixed(1)}%)
-          {(tools.ci_calls > 0 || tools.ci_waste_usd > 0) && (
+          {tools.ci_calls > 0 && (
             <>
               {" "}
               · CI waits &amp; logs: <strong>{fmtUsd(tools.ci_waste_usd)}</strong> (
@@ -310,6 +310,7 @@ export function BloatView({
                                 <IconChevronRight size={14} class={open ? "chev open" : "chev"} />
                               </button>
                               <span class="cell-primary">{formatCategory(c.category)}</span>
+                              {c.is_user_rule && <span class="badge ok">custom</span>}
                             </span>
                           </td>
                           <td class="pareto-bar-cell meter-col">
@@ -352,6 +353,12 @@ export function BloatView({
                                   <span>Image payload</span>
                                   <strong>{meta ? `${fmtNum(meta.image_mb, 1)} MB` : "—"}</strong>
                                 </div>
+                                {c.rule_name && (
+                                  <div class="detail-kv">
+                                    <span>Rule</span>
+                                    <strong class="mono">{c.rule_name}</strong>
+                                  </div>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -394,6 +401,47 @@ export function BloatView({
           )}
         </div>
       </div>
+
+      {tools.other_programs && tools.other_programs.length > 0 && (
+        <div class="card">
+          <div class="panel-head">
+            <span class="panel-title-wrap">
+              <h2 class="panel-title">Unnamed shell programs</h2>
+              <RichTooltip
+                title="Unnamed shell programs"
+                body="Programs in Other shell that no rule matches yet. Add a rule in rules.toml to group them."
+              />
+            </span>
+          </div>
+          <div
+            class="table-wrap"
+            role="region"
+            aria-label="Unnamed shell programs table"
+            tabIndex={0}
+          >
+            <table>
+              <thead>
+                <tr>
+                  <th>Program</th>
+                  <th class="num">Spend</th>
+                  <th class="num">Share</th>
+                  <th class="num">Calls</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tools.other_programs.slice(0, 15).map((p) => (
+                  <tr key={p.program}>
+                    <td class="mono">{p.program}</td>
+                    <td class="num">{fmtUsd(p.cost_usd)}</td>
+                    <td class="num">{p.share_pct.toFixed(1)}%</td>
+                    <td class="num">{fmtNum(p.calls)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

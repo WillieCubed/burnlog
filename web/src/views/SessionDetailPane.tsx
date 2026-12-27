@@ -179,6 +179,12 @@ export function SessionDetailPane({
             <span class="badge mono" title={detail.session_key}>
               {shortSessionId(detail.session_key)}
             </span>
+            {detail.labels &&
+              detail.labels.map((label) => (
+                <span class="badge ok" key={label}>
+                  {label}
+                </span>
+              ))}
           </span>
         </div>
 
@@ -333,8 +339,22 @@ export function SessionDetailPane({
                             {calls.map((tc) => (
                               <div class="tool-call-item" key={tc.call_id}>
                                 <span class="mono">
-                                  <strong>{tc.tool_name}</strong>{" "}
-                                  <span class="muted">· {formatCategory(tc.category)}</span>
+                                  <strong>{tc.tool_name}</strong>
+                                  {tc.program ? <span class="muted"> {tc.program}</span> : null}{" "}
+                                  <span
+                                    class="muted"
+                                    title={tc.rule_name ? `Rule: ${tc.rule_name}` : undefined}
+                                  >
+                                    · {formatCategory(tc.category)}
+                                  </span>
+                                  {tc.is_user_rule && (
+                                    <>
+                                      {" "}
+                                      <span class="badge ok" title={tc.rule_name}>
+                                        custom
+                                      </span>
+                                    </>
+                                  )}
                                 </span>
                                 <span class="muted">
                                   {fmtBytes(tc.output_bytes)}

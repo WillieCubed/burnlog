@@ -16,14 +16,18 @@ use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use burnlog_adapters::{AdapterContext, IndexStats, read_session_messages, run_indexer};
+use burnlog_adapters::{AdapterContext, IndexStats, read_session_messages, run_indexer_with_rules};
 use burnlog_analytics::{
-    AttributionReport, QueryFilter, SessionsQuery, cost_by_message, query_audit, query_bloat,
-    query_hours, query_insights, query_outcomes, query_report, query_roi, query_rollup,
-    query_sessions_page, query_tools,
+    AttributionReport, QueryFilter, SessionsQuery, cost_by_message, query_audit,
+    query_bloat_with_rules, query_hours_with_tz, query_insights_with_rules, query_labels,
+    query_outcomes, query_report, query_roi, query_rollup_with_tz, query_sessions_page,
+    query_tools_with_rules,
 };
 use burnlog_attribution::ManifestResolver;
-use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, ProjectsManifest, config_dir};
+use burnlog_core::{
+    BurnlogConfig, DiscoveryRoots, IndexStore, ProjectsManifest, RulesConfig, RulesEngine,
+    config_dir,
+};
 use burnlog_pricing::PricingResolver;
 use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
@@ -44,11 +48,18 @@ struct CachedResolver {
     manifest_mtime: Option<SystemTime>,
 }
 
+struct CachedRules {
+    engine: Arc<RulesEngine>,
+    rules_path: Option<PathBuf>,
+    rules_mtime: Option<SystemTime>,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub cfg: BurnlogConfig,
     pub manifest_path: Option<PathBuf>,
     resolver_cache: Arc<RwLock<Option<CachedResolver>>>,
+    rules_cache: Arc<RwLock<Option<CachedRules>>>,
     pricing_cache: Arc<RwLock<Option<Arc<PricingResolver>>>>,
     response_cache: Arc<ResponseCache>,
     in_flight: Arc<InFlight>,
@@ -61,11 +72,61 @@ impl AppState {
             cfg,
             manifest_path,
             resolver_cache: Arc::new(RwLock::new(None)),
+            rules_cache: Arc::new(RwLock::new(None)),
             pricing_cache: Arc::new(RwLock::new(None)),
             response_cache: Arc::new(ResponseCache::default()),
             in_flight: Arc::new(InFlight::default()),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    fn effective_rules_path(&self) -> Option<PathBuf> {
+        let p = self.cfg.config_dir.join("rules.toml");
+        p.is_file().then_some(p)
+    }
+
+    fn get_rules(&self) -> Result<Arc<RulesEngine>> {
+        let current_path = self.effective_rules_path();
+        let current_mtime = current_path.as_deref().and_then(file_mtime);
+        {
+            let guard = self
+                .rules_cache
+                .read()
+                .map_err(|_| anyhow!("rules cache lock poisoned"))?;
+            if let Some(ref cached) = *guard
+                && cached.rules_path == current_path
+                && cached.rules_mtime == current_mtime
+            {
+                return Ok(Arc::clone(&cached.engine));
+            }
+        }
+        self.reload_rules()
+    }
+
+    fn reload_rules(&self) -> Result<Arc<RulesEngine>> {
+        let current_path = self.effective_rules_path();
+        let current_mtime = current_path.as_deref().and_then(file_mtime);
+        let cfg = match current_path.as_deref() {
+            Some(p) => match RulesConfig::load(p) {
+                Ok(c) => c,
+                Err(err) => {
+                    eprintln!("warning: skipping invalid rules file: {err:#}");
+                    RulesConfig::default()
+                }
+            },
+            None => RulesConfig::default(),
+        };
+        let engine = Arc::new(RulesEngine::new(cfg));
+        let mut guard = self
+            .rules_cache
+            .write()
+            .map_err(|_| anyhow!("rules cache lock poisoned"))?;
+        *guard = Some(CachedRules {
+            engine: Arc::clone(&engine),
+            rules_path: current_path,
+            rules_mtime: current_mtime,
+        });
+        Ok(engine)
     }
 
     fn effective_manifest_path(&self) -> Option<PathBuf> {
@@ -209,6 +270,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/insights", get(api_insights))
         .route("/api/v1/outcomes", get(api_outcomes))
         .route("/api/v1/hours", get(api_hours))
+        .route("/api/v1/rules", get(api_rules))
+        .route("/api/v1/labels", get(api_labels))
         .route("/api/v1/audit", get(api_audit))
         .route("/api/v1/devices", get(api_devices))
         .route("/api/v1/refresh", post(api_refresh))
@@ -332,6 +395,7 @@ where
         inputs: InputStamps::read(
             &state.cfg.index_path,
             state.effective_manifest_path().as_deref(),
+            state.effective_rules_path().as_deref(),
         ),
         filter,
     };
@@ -374,9 +438,10 @@ fn refresh_stats_json(stats: &IndexStats) -> serde_json::Value {
 async fn api_summary(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
     cached_json(state, "summary", q, |state, q, cancelled| {
         let store = open_ro(state, cancelled)?;
+        let rules = state.get_rules()?;
         let f = q.to_query();
-        let rollup = query_rollup(&store, "daily", &f, None, None)?;
-        let hours = query_hours(&store, &f, 15)?;
+        let rollup = query_rollup_with_tz(&store, "daily", &f, None, None, rules.use_local_tz())?;
+        let hours = query_hours_with_tz(&store, &f, rules.idle_minutes(), rules.use_local_tz())?;
         Ok(serde_json::json!({
             "total_cost_usd": rollup.total_cost_usd,
             "total_sessions": rollup.total_sessions,
@@ -385,6 +450,7 @@ async fn api_summary(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilt
             "by_source": rollup.by_source,
             "hours": hours,
             "daily": rollup.rows,
+            "skipped_notice": rules.skipped_notice(),
         }))
     })
     .await
@@ -396,7 +462,15 @@ async fn api_timeseries(
 ) -> Response {
     cached_json(state, "timeseries", q, |state, q, cancelled| {
         let store = open_ro(state, cancelled)?;
-        let rollup = query_rollup(&store, "daily", &q.to_query(), None, None)?;
+        let rules = state.get_rules()?;
+        let rollup = query_rollup_with_tz(
+            &store,
+            "daily",
+            &q.to_query(),
+            None,
+            None,
+            rules.use_local_tz(),
+        )?;
         Ok(rollup)
     })
     .await
@@ -452,9 +526,27 @@ async fn api_session_detail(
 ) -> Response {
     uncached_json(move |cancelled| {
         let store = open_ro(&state, cancelled)?;
+        let rules = state.get_rules()?;
         let turns = store.list_turns_for_session(&id)?;
         let tool_calls = store.list_tool_calls_for_session(&id)?;
-        let title = store.session_identity(&id)?.and_then(|s| s.title);
+        let session = store
+            .list_sessions(None)?
+            .into_iter()
+            .find(|s| s.session_key == id);
+        let title = session
+            .as_ref()
+            .and_then(|s| s.title_redacted.clone())
+            .or_else(|| {
+                store
+                    .session_identity(&id)
+                    .ok()
+                    .flatten()
+                    .and_then(|s| s.title)
+            });
+        let labels = session
+            .as_ref()
+            .map(|s| rules.match_session_labels(s))
+            .unwrap_or_default();
         // The turns come from the index, so a log that cannot be read must not hide them.
         let message_costs = read_session_messages(&store, &state.cfg.device_id, &id)
             .unwrap_or_else(|err| {
@@ -465,6 +557,7 @@ async fn api_session_detail(
         Ok(serde_json::json!({
             "session_key": id,
             "title": title,
+            "labels": labels,
             "message_costs": message_costs,
             // Only what the page shows. Whole rows made a long session 11 MB.
             "turns": turns.iter().map(|t| serde_json::json!({
@@ -474,16 +567,27 @@ async fn api_session_detail(
                 "cost_usd": t.cost_usd,
                 "tokens": t.tokens,
             })).collect::<Vec<_>>(),
-            "tool_calls": tool_calls.iter().map(|c| serde_json::json!({
-                "call_id": c.call_id,
-                "turn_id": c.turn_id,
-                "tool_name": c.tool_name,
-                "category": c.category,
-                "output_bytes": c.output_bytes,
-                "image_bytes": c.image_bytes,
-                "duration_ms": c.duration_ms,
-                "is_error": c.is_error,
-            })).collect::<Vec<_>>(),
+            "tool_calls": tool_calls.iter().map(|c| {
+                let m = rules.classify_call(
+                    &c.tool_name,
+                    c.program.as_deref(),
+                    &c.category,
+                    c.is_ci_poll || c.is_ci_log || c.is_sleep_wait,
+                );
+                serde_json::json!({
+                    "call_id": c.call_id,
+                    "turn_id": c.turn_id,
+                    "tool_name": c.tool_name,
+                    "program": c.program,
+                    "category": m.category,
+                    "rule_name": m.rule_name,
+                    "is_user_rule": m.is_user_rule,
+                    "output_bytes": c.output_bytes,
+                    "image_bytes": c.image_bytes,
+                    "duration_ms": c.duration_ms,
+                    "is_error": c.is_error,
+                })
+            }).collect::<Vec<_>>(),
         }))
     })
     .await
@@ -492,7 +596,8 @@ async fn api_session_detail(
 async fn api_tools(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
     cached_json(state, "tools", q, |state, q, cancelled| {
         let store = open_ro(state, cancelled)?;
-        query_tools(&store, &q.to_query())
+        let rules = state.get_rules()?;
+        query_tools_with_rules(&store, &q.to_query(), &rules)
     })
     .await
 }
@@ -501,7 +606,14 @@ async fn api_bloat(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter
     cached_json(state, "bloat", q, |state, q, cancelled| {
         let store = open_ro(state, cancelled)?;
         let pricing = state.get_pricing()?;
-        query_bloat(&store, &pricing, &q.to_query(), q.limit.unwrap_or(20))
+        let rules = state.get_rules()?;
+        query_bloat_with_rules(
+            &store,
+            &pricing,
+            &q.to_query(),
+            q.limit.unwrap_or(20),
+            &rules,
+        )
     })
     .await
 }
@@ -529,7 +641,8 @@ async fn api_insights(State(state): State<Arc<AppState>>, Query(q): Query<ApiFil
     cached_json(state, "insights", q, |state, q, cancelled| {
         let store = open_ro(state, cancelled)?;
         let pricing = state.get_pricing()?;
-        query_insights(&store, &pricing, &q.to_query())
+        let rules = state.get_rules()?;
+        query_insights_with_rules(&store, &pricing, &q.to_query(), &rules)
     })
     .await
 }
@@ -546,7 +659,38 @@ async fn api_outcomes(State(state): State<Arc<AppState>>, Query(q): Query<ApiFil
 async fn api_hours(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
     cached_json(state, "hours", q, |state, q, cancelled| {
         let store = open_ro(state, cancelled)?;
-        query_hours(&store, &q.to_query(), 15)
+        let rules = state.get_rules()?;
+        query_hours_with_tz(
+            &store,
+            &q.to_query(),
+            rules.idle_minutes(),
+            rules.use_local_tz(),
+        )
+    })
+    .await
+}
+
+async fn api_rules(State(state): State<Arc<AppState>>) -> Response {
+    uncached_json(move |_cancelled| {
+        let rules = state.get_rules()?;
+        Ok(serde_json::json!({
+            "path": state.cfg.config_dir.join("rules.toml").display().to_string(),
+            "idle_minutes": rules.idle_minutes(),
+            "timezone": if rules.use_local_tz() { "local" } else { "utc" },
+            "collect": rules.config().collect,
+            "labels": rules.config().label,
+            "rules": rules.describe_rules(),
+            "skipped_notice": rules.skipped_notice(),
+        }))
+    })
+    .await
+}
+
+async fn api_labels(State(state): State<Arc<AppState>>, Query(q): Query<ApiFilter>) -> Response {
+    cached_json(state, "labels", q, |state, q, cancelled| {
+        let store = open_ro(state, cancelled)?;
+        let rules = state.get_rules()?;
+        query_labels(&store, &rules, &q.to_query())
     })
     .await
 }
@@ -574,13 +718,14 @@ async fn api_devices(State(state): State<Arc<AppState>>) -> Response {
 fn refresh_index(state: &AppState) -> Result<IndexStats> {
     let pricing = state.reload_pricing()?;
     let _resolver = state.reload_resolver()?;
+    let rules = state.reload_rules()?;
     let mut store = IndexStore::open(&state.cfg.index_path)?;
     let roots = DiscoveryRoots::from_env();
     let ctx = AdapterContext {
         device_id: state.cfg.device_id.clone(),
         local_home: burnlog_core::local_home(),
     };
-    run_indexer(&mut store, &roots, &pricing, &ctx)
+    run_indexer_with_rules(&mut store, &roots, &pricing, &ctx, &rules)
 }
 
 async fn api_refresh(State(state): State<Arc<AppState>>) -> Response {
@@ -1030,6 +1175,18 @@ paths = ["/workspace/acme/app-two"]
         assert_eq!(devices_json["local_device"], "test-dev");
         assert!(devices_json["peers"].is_array());
 
+        let rules = http_get(addr, "/api/v1/rules").await;
+        assert_eq!(rules.status, 200);
+        let rules_json = rules.json();
+        assert_eq!(rules_json["idle_minutes"], 15);
+        assert!(rules_json["rules"].is_array());
+
+        let labels = http_get(addr, "/api/v1/labels").await;
+        assert_eq!(labels.status, 200);
+        let labels_json = labels.json();
+        assert_eq!(labels_json["total_sessions"], 2);
+        assert!(labels_json["rows"].is_array());
+
         let unknown = http_get(addr, "/api/v1/unknown").await;
         assert_eq!(unknown.status, 404);
         assert!(
@@ -1471,7 +1628,7 @@ paths = ["/workspace/acme/app-one"]
                 offset: Some(offset),
                 ..Default::default()
             },
-            inputs: InputStamps::read(Path::new("missing.db"), None),
+            inputs: InputStamps::read(Path::new("missing.db"), None, None),
         };
         let body = Bytes::from_static(b"1");
         let generation = cache.generation();

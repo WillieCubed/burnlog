@@ -579,6 +579,7 @@ export function App() {
             data={data.projects}
             tree={data.projectTree}
             insights={data.insights}
+            labels={data.labels}
             scopePrefix={projectScope}
             copiedPath={copiedPath}
             immersive={spendMapImmersive}
