@@ -18,9 +18,9 @@ use burnlog_sync::{
 };
 use comfy_table::{Cell, Table, presets::UTF8_BORDERS_ONLY};
 
-use crate::cli::{ImportFormat, OutcomeCmd, PricingCmd, SyncCmd};
+use crate::cli::{ImportFormat, OutcomeCmd, OutputFormat, PricingCmd, SyncCmd};
 use crate::commands::open_and_maybe_refresh;
-use crate::format::fmt_opt;
+use crate::format::{csv_escape, fmt_opt};
 
 pub(crate) fn run_refresh(cfg: &BurnlogConfig) -> Result<()> {
     let pricing = PricingResolver::load_default()?;
@@ -589,6 +589,72 @@ pub(crate) fn run_outcome(cfg: &BurnlogConfig, action: OutcomeCmd) -> Result<()>
             store.insert_outcome(&record)?;
             println!("recorded outcome {id}: {project_key} [{kind_val}] x{count} ({title_val})");
         }
+        OutcomeCmd::List {
+            project,
+            since,
+            until,
+            format,
+        } => {
+            let since_ms = since.as_deref().map(parse_outcome_date_ms).transpose()?;
+            let until_ms = until
+                .as_deref()
+                .map(|raw| parse_outcome_date_ms(raw).map(|ms| ms + 43_199_999))
+                .transpose()?;
+            let since_start_ms = since_ms.map(|ms| ms - 43_200_000);
+            let store = IndexStore::open_readonly(&cfg.index_path)?;
+            let items = store.list_outcomes(project.as_deref(), since_start_ms, until_ms)?;
+            match format {
+                OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&items)?),
+                OutputFormat::Csv => {
+                    println!("id,project_key,kind,count,occurred_ms,source,title");
+                    for o in &items {
+                        println!(
+                            "{},{},{},{},{},{},{}",
+                            csv_escape(&o.id),
+                            csv_escape(&o.project_key),
+                            csv_escape(&o.kind),
+                            o.count,
+                            o.occurred_ms,
+                            csv_escape(&o.source),
+                            csv_escape(&o.title)
+                        );
+                    }
+                }
+                OutputFormat::Table => {
+                    if items.is_empty() {
+                        println!("no outcomes recorded");
+                    } else {
+                        let mut table = Table::new();
+                        table.load_preset(UTF8_BORDERS_ONLY);
+                        table.set_header(vec!["ID", "Date", "Project", "Kind", "Count", "Title"]);
+                        for o in &items {
+                            let date = format_utc_date(o.occurred_ms);
+                            table.add_row(vec![
+                                o.id.clone(),
+                                date,
+                                o.project_key.clone(),
+                                o.kind.clone(),
+                                o.count.to_string(),
+                                o.title.clone(),
+                            ]);
+                        }
+                        println!("{table}");
+                    }
+                }
+            }
+        }
+        OutcomeCmd::Remove { id } => {
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                anyhow::bail!("outcome id must not be empty");
+            }
+            let store = IndexStore::open(&cfg.index_path)?;
+            if store.delete_outcome(trimmed)? {
+                println!("removed outcome {trimmed}");
+            } else {
+                anyhow::bail!("no outcome found with id '{trimmed}'");
+            }
+        }
     }
     Ok(())
 }
@@ -629,6 +695,21 @@ fn parse_outcome_date_ms(raw: &str) -> Result<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     Ok(days * 86_400_000 + 43_200_000)
+}
+
+/// Format UTC epoch milliseconds as `YYYY-MM-DD` (Howard Hinnant's civil_from_days).
+fn format_utc_date(ms: i64) -> String {
+    let z = ms.div_euclid(86_400_000) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02}")
 }
 
 fn make_outcome_id(
@@ -682,7 +763,8 @@ mod tests {
 
     #[test]
     fn outcome_date_parser_validates_format() {
-        assert!(parse_outcome_date_ms("2026-11-10").is_ok());
+        let ms = parse_outcome_date_ms("2026-11-10").unwrap();
+        assert_eq!(format_utc_date(ms), "2026-11-10");
         assert!(parse_outcome_date_ms("2026-13-01").is_err());
         assert!(parse_outcome_date_ms("not-a-date").is_err());
     }

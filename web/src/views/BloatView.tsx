@@ -151,8 +151,16 @@ export function BloatView({
           ))}
         </div>
         <div class="muted" style="font-size:13px; margin-top:12px;">
-          CI waits &amp; logs: <strong>{fmtUsd(tools.ci_waste_usd)}</strong> (
-          {tools.ci_waste_share_pct.toFixed(1)}% of spend)
+          Waiting: <strong>{fmtUsd(tools.sleep_wait_usd)}</strong> (
+          {tools.sleep_wait_share_pct.toFixed(1)}%) · Errors:{" "}
+          <strong>{fmtUsd(tools.error_usd)}</strong> ({tools.error_share_pct.toFixed(1)}%)
+          {(tools.ci_calls > 0 || tools.ci_waste_usd > 0) && (
+            <>
+              {" "}
+              · CI waits &amp; logs: <strong>{fmtUsd(tools.ci_waste_usd)}</strong> (
+              {tools.ci_waste_share_pct.toFixed(1)}%)
+            </>
+          )}
         </div>
         {insights && (
           <div class="bloat-insights-strip" aria-label="Context and waste metrics">

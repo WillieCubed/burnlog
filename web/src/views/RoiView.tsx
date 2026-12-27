@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useMemo, useState } from "preact/hooks";
 import { DevicesResp, InsightsResp, OutcomesResp, RoiResp, fmtNum, fmtUsd } from "../api";
 import { RoiMetric, RoiScatterChart, ScatterRow } from "../charts";
@@ -11,6 +12,7 @@ import {
   IconGitCommit,
   IconGitPullRequest,
   IconLaptop,
+  IconMessageSquare,
   IconRefresh,
 } from "../icons";
 import { RichTooltip, splitScopedLabel } from "../ui";
@@ -50,6 +52,7 @@ function defaultRoiMetric(roi: RoiResp): RoiMetric {
 function metricRateOf(row: ViewRow, metric: RoiMetric): number | null {
   if (metric === "prs") return row.cost_per_merged_pr;
   if (metric === "hours") return row.cost_per_hour;
+  if (metric === "messages") return row.cost_per_message ?? null;
   if (metric === "outcomes") return row.cost_per_deliverable ?? null;
   return row.cost_per_commit;
 }
@@ -57,13 +60,14 @@ function metricRateOf(row: ViewRow, metric: RoiMetric): number | null {
 function metricVolumeOf(row: ViewRow, metric: RoiMetric): number {
   if (metric === "prs") return row.merged_prs;
   if (metric === "hours") return row.active_hours;
+  if (metric === "messages") return row.messages ?? 0;
   if (metric === "outcomes") return row.deliverables ?? 0;
   return row.commits;
 }
 
 function metricExtraOf(row: ViewRow, metric: RoiMetric): number | null {
   if (metric === "prs") return row.commits;
-  if (metric === "hours") return row.sessions;
+  if (metric === "hours" || metric === "messages") return row.sessions;
   if (metric === "outcomes") return row.active_hours;
   return row.cost_per_100_loc;
 }
@@ -138,7 +142,7 @@ export function RoiView({
 
   const baseRows = useMemo(() => {
     if (metric === "outcomes") return outcomeRows;
-    if (metric === "hours") return roiViewRows;
+    if (metric === "hours" || metric === "messages") return roiViewRows;
     return roiViewRows.filter((r) => r.is_git_repo);
   }, [roiViewRows, outcomeRows, metric]);
 
@@ -185,7 +189,18 @@ export function RoiView({
         kpiCount: roi.projects_total,
         kpiVolumeText: `${fmtNum(hrs, 1)} active hours`,
         kpiSpend: roi.total_all_spend_usd,
-        kpiSpendSub: "Coding and non-coding projects",
+        kpiSpendSub: "All projects",
+      };
+    }
+    if (metric === "messages") {
+      const msgs = roi.total_messages;
+      return {
+        medianRate: med,
+        avgRate: msgs > 0 ? roi.total_all_spend_usd / msgs : null,
+        kpiCount: roi.projects_total,
+        kpiVolumeText: `${fmtNum(msgs)} messages`,
+        kpiSpend: roi.total_all_spend_usd,
+        kpiSpendSub: "All projects",
       };
     }
     return {
@@ -271,6 +286,20 @@ export function RoiView({
             note: "Sessions that run in parallel raise the spend per hour.",
             emptyMsg: "No projects matched indexed sessions in this window.",
           }
+        : metric === "messages"
+          ? {
+              entity: "Project",
+              tableTitle: "Projects",
+              countLabel: "Active projects",
+              spendLabel: "Total spend",
+              medianLabel: "Median per message",
+              volumeCol: "Messages",
+              rateCol: "Per message",
+              extraCol: "Sessions",
+              unit: "msg",
+              note: "Each message counts everything the agent did until your next message.",
+              emptyMsg: "No projects matched indexed sessions in this window.",
+            }
         : metric === "outcomes"
           ? {
               entity: "Project",
@@ -304,21 +333,26 @@ export function RoiView({
     [insights?.devices],
   );
 
-  const unitWord = copy.unit === "hr" ? "hour" : copy.unit;
+  const unitWord = copy.unit === "hr" ? "hour" : copy.unit === "msg" ? "message" : copy.unit;
   const effTipBody = `How cheap each ${unitWord} is compared with your other ${copy.tableTitle.toLowerCase()}.`;
+
+  const metricTabs: readonly (readonly [RoiMetric, string, ComponentChildren])[] = [
+    ...(roi.repos_scanned > 0
+      ? ([
+          ["commits", "Commits", <IconGitCommit size={14} />],
+          ["prs", "Merged PRs", <IconGitPullRequest size={14} />],
+        ] as const)
+      : []),
+    ["hours", "Active hours", <IconClock size={14} />],
+    ["messages", "Messages", <IconMessageSquare size={14} />],
+    ["outcomes", "Deliverables", <IconCheck size={14} />],
+  ] as const;
 
   return (
     <div class="section-stack">
       <div class="roi-toolbar">
         <div class="segmented" role="tablist" aria-label="Efficiency metric">
-          {(
-            [
-              ["commits", "Commits", <IconGitCommit size={14} />],
-              ["prs", "Merged PRs", <IconGitPullRequest size={14} />],
-              ["hours", "Active hours", <IconClock size={14} />],
-              ["outcomes", "Deliverables", <IconCheck size={14} />],
-            ] as const
-          ).map(([id, label, icon]) => (
+          {metricTabs.map(([id, label, icon]) => (
             <button
               key={id}
               type="button"
@@ -357,6 +391,8 @@ export function RoiView({
               <IconGitPullRequest size={14} />
             ) : metric === "hours" ? (
               <IconClock size={14} />
+            ) : metric === "messages" ? (
+              <IconMessageSquare size={14} />
             ) : metric === "outcomes" ? (
               <IconCheck size={14} />
             ) : (
@@ -374,7 +410,7 @@ export function RoiView({
             <RichTooltip
               title={copy.spendLabel}
               body={
-                metric === "hours" || metric === "outcomes"
+                metric === "hours" || metric === "messages" || metric === "outcomes"
                   ? "What this work would cost at API prices."
                   : "What the work in your git repositories would cost at API prices."
               }

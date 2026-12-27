@@ -204,3 +204,19 @@ pub fn make_session_key(device_id: &str, source: &str, native_id: &str) -> Strin
 pub fn canonical_dedup_key(source: &str, native_id: &str) -> (String, String) {
     (source.to_string(), native_id.to_string())
 }
+
+/// Group an MCP tool call under its connector server name (`mcp:<server>`).
+pub fn mcp_category(tool_name: &str) -> Option<String> {
+    let rest = tool_name.strip_prefix("mcp__")?;
+    let server = rest
+        .split("__")
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if server.is_empty() {
+        None
+    } else {
+        Some(format!("mcp:{server}"))
+    }
+}

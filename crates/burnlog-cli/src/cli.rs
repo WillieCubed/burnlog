@@ -88,9 +88,10 @@ pub(crate) enum Commands {
     Models(FilterArgs),
     /// 5-hour billing window rollups and burn-rate projections
     Blocks(FilterArgs),
-    /// Org, product, or repo attribution report with reconciliation check
+    /// Org, project (product), or folder (repo) attribution report with reconciliation check
     Report {
-        #[arg(long, default_value = "org")]
+        /// Grouping level: org, project (or product), folder (or repo)
+        #[arg(long, alias = "by", default_value = "org")]
         level: String,
         #[arg(long)]
         manifest: Option<PathBuf>,
@@ -236,6 +237,26 @@ pub(crate) enum OutcomeCmd {
         /// Optional UTC date (YYYY-MM-DD); defaults to today
         #[arg(long)]
         date: Option<String>,
+    },
+    /// List recorded non-git deliverables and outcomes
+    List {
+        /// Filter to a single project key
+        #[arg(long)]
+        project: Option<String>,
+        /// Include outcomes on or after this UTC date (YYYY-MM-DD)
+        #[arg(long)]
+        since: Option<String>,
+        /// Include outcomes on or before this UTC date (YYYY-MM-DD)
+        #[arg(long)]
+        until: Option<String>,
+        /// Output format (table, json, or csv)
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
+    /// Remove a recorded outcome by its ID
+    Remove {
+        /// Outcome ID shown by `burnlog outcome list`
+        id: String,
     },
 }
 

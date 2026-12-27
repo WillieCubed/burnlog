@@ -41,7 +41,7 @@ impl Attribution {
     pub fn level_key(&self, level: &str) -> String {
         match level {
             "org" => self.org.clone(),
-            "product" => format!("{}/{}", self.org, self.product),
+            "product" | "project" => format!("{}/{}", self.org, self.product),
             _ => format!("{}/{}/{}", self.org, self.product, self.repo),
         }
     }

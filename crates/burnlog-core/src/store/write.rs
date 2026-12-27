@@ -444,6 +444,14 @@ impl IndexStore {
         )?;
         Ok(())
     }
+
+    /// Delete a tracked outcome record by ID, returning whether a row was removed.
+    pub fn delete_outcome(&self, id: &str) -> Result<bool> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM outcomes WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ pub use config::{BurnlogConfig, DeviceConfig, DevicesConfig, ProjectsManifest};
 pub use model::{
     FileCursor, GitOutcome, OutcomeRecord, ParseBatch, SessionIdentity, SessionRecord, SyncPeer,
     TokenCounts, ToolCallRecord, TurnRecord, UserMessage, canonical_dedup_key, make_session_key,
+    mcp_category,
 };
 pub use paths::{
     DiscoveryRoots, cache_dir, config_dir, ensure_parent_dir, expand_home, index_db_path,

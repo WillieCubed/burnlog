@@ -21,6 +21,7 @@ pub struct RoiRow {
     pub repo_label: String,
     pub is_git_repo: bool,
     pub sessions: usize,
+    pub messages: u64,
     pub spend_usd: f64,
     pub active_hours: f64,
     pub commits: usize,
@@ -30,6 +31,7 @@ pub struct RoiRow {
     pub cost_per_100_loc: Option<f64>,
     pub cost_per_merged_pr: Option<f64>,
     pub cost_per_hour: Option<f64>,
+    pub cost_per_message: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +41,7 @@ pub struct RoiReport {
     pub total_spend_usd: f64,
     pub total_all_spend_usd: f64,
     pub total_active_hours: f64,
+    pub total_messages: u64,
     pub total_commits: usize,
     pub total_merged_prs: usize,
     pub rows: Vec<RoiRow>,
@@ -137,6 +140,7 @@ pub fn query_roi(
     let mut total_spend = 0.0f64;
     let mut total_all_spend = 0.0f64;
     let mut total_active_hours = 0.0f64;
+    let mut total_messages = 0u64;
     let mut total_commits = 0usize;
     let mut total_prs = 0usize;
 
@@ -174,6 +178,7 @@ pub fn query_roi(
         }
 
         let spend: f64 = s_list.iter().map(|s| s.total_cost_usd).sum();
+        let messages: u64 = s_list.iter().map(|s| s.user_prompts).sum();
         let active_ms: u64 = s_list.iter().map(|s| s.duration_active_ms).sum();
         let active_hours = active_ms as f64 / 3_600_000.0;
         let commits = merged_outcomes.len();
@@ -187,6 +192,7 @@ pub fn query_roi(
 
         total_all_spend += spend;
         total_active_hours += active_hours;
+        total_messages = total_messages.saturating_add(messages);
         if is_git_repo {
             repos_scanned += 1;
             total_spend += spend;
@@ -198,6 +204,7 @@ pub fn query_roi(
             repo_label: label.clone(),
             is_git_repo,
             sessions: s_list.len(),
+            messages,
             spend_usd: spend,
             active_hours,
             commits,
@@ -223,6 +230,11 @@ pub fn query_roi(
             } else {
                 None
             },
+            cost_per_message: if messages > 0 {
+                Some(spend / messages as f64)
+            } else {
+                None
+            },
         });
     }
 
@@ -238,6 +250,7 @@ pub fn query_roi(
         total_spend_usd: total_spend,
         total_all_spend_usd: total_all_spend,
         total_active_hours,
+        total_messages,
         total_commits,
         total_merged_prs: total_prs,
         rows,

@@ -591,12 +591,18 @@ pub(crate) fn run_tools(cfg: &BurnlogConfig, args: &FilterArgs) -> Result<()> {
             }
             println!("{table}");
             println!(
-                "Pure CI/poll/log/sleep: ${:.2} ({:.1}%) | Including build/test: ${:.2} ({:.1}%)",
-                rep.ci_waste_usd,
-                rep.ci_waste_share_pct,
-                rep.ci_plus_build_usd,
-                rep.ci_plus_build_share_pct
+                "Waiting: ${:.2} ({:.1}%) | Errors: ${:.2} ({:.1}%)",
+                rep.sleep_wait_usd, rep.sleep_wait_share_pct, rep.error_usd, rep.error_share_pct
             );
+            if rep.ci_calls > 0 || rep.ci_waste_usd > 0.0 {
+                println!(
+                    "CI waits & logs: ${:.2} ({:.1}%) | Including build/test: ${:.2} ({:.1}%)",
+                    rep.ci_waste_usd,
+                    rep.ci_waste_share_pct,
+                    rep.ci_plus_build_usd,
+                    rep.ci_plus_build_share_pct
+                );
+            }
         }
     }
     Ok(())
@@ -674,58 +680,145 @@ pub(crate) fn run_roi(
     match filter.format {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
         OutputFormat::Csv => {
-            println!(
-                "repo,sessions,spend_usd,commits,merged_prs,net_loc,cost_per_commit,cost_per_100_loc"
-            );
-            for r in rep.rows.iter().filter(|r| r.is_git_repo) {
+            if rep.repos_scanned > 0 {
                 println!(
-                    "{},{},{:.2},{},{},{},{},{}",
-                    csv_escape(&r.repo_label),
-                    r.sessions,
-                    r.spend_usd,
-                    r.commits,
-                    r.merged_prs,
-                    r.net_loc,
-                    r.cost_per_commit
-                        .map(|v| format!("{v:.2}"))
-                        .unwrap_or_default(),
-                    r.cost_per_100_loc
-                        .map(|v| format!("{v:.2}"))
-                        .unwrap_or_default()
+                    "project,is_git_repo,sessions,messages,spend_usd,active_hours,cost_per_hour,cost_per_message,commits,merged_prs,net_loc,cost_per_commit,cost_per_100_loc"
                 );
+            } else {
+                println!(
+                    "project,sessions,messages,spend_usd,active_hours,cost_per_hour,cost_per_message"
+                );
+            }
+            for r in &rep.rows {
+                let cph = r
+                    .cost_per_hour
+                    .map(|v| format!("{v:.2}"))
+                    .unwrap_or_default();
+                let cpm = r
+                    .cost_per_message
+                    .map(|v| format!("{v:.2}"))
+                    .unwrap_or_default();
+                if rep.repos_scanned > 0 {
+                    println!(
+                        "{},{},{},{},{:.2},{:.2},{},{},{},{},{},{},{}",
+                        csv_escape(&r.repo_label),
+                        r.is_git_repo,
+                        r.sessions,
+                        r.messages,
+                        r.spend_usd,
+                        r.active_hours,
+                        cph,
+                        cpm,
+                        r.commits,
+                        r.merged_prs,
+                        r.net_loc,
+                        r.cost_per_commit
+                            .map(|v| format!("{v:.2}"))
+                            .unwrap_or_default(),
+                        r.cost_per_100_loc
+                            .map(|v| format!("{v:.2}"))
+                            .unwrap_or_default()
+                    );
+                } else {
+                    println!(
+                        "{},{},{},{:.2},{:.2},{},{}",
+                        csv_escape(&r.repo_label),
+                        r.sessions,
+                        r.messages,
+                        r.spend_usd,
+                        r.active_hours,
+                        cph,
+                        cpm
+                    );
+                }
             }
         }
         OutputFormat::Table => {
             let mut table = Table::new();
             table.load_preset(UTF8_BORDERS_ONLY);
             table.set_content_arrangement(ContentArrangement::Dynamic);
-            table.set_header(vec![
-                "Repo",
-                "Spend",
-                "Commits",
-                "PRs",
-                "$/Commit",
-                "$/100 LOC",
-            ]);
-            for r in rep.rows.iter().filter(|r| r.is_git_repo).take(25) {
-                table.add_row(vec![
-                    r.repo_label.clone(),
-                    format!("${:.2}", r.spend_usd),
-                    r.commits.to_string(),
-                    r.merged_prs.to_string(),
-                    r.cost_per_commit
-                        .map(|v| format!("${v:.2}"))
-                        .unwrap_or_else(|| "-".into()),
-                    r.cost_per_100_loc
-                        .map(|v| format!("${v:.2}"))
-                        .unwrap_or_else(|| "-".into()),
+            if rep.repos_scanned > 0 {
+                table.set_header(vec![
+                    "Project",
+                    "Spend",
+                    "Active hrs",
+                    "$/Hr",
+                    "Messages",
+                    "$/Msg",
+                    "Commits",
+                    "PRs",
+                    "$/Commit",
                 ]);
+                for r in rep.rows.iter().take(25) {
+                    table.add_row(vec![
+                        r.repo_label.clone(),
+                        format!("${:.2}", r.spend_usd),
+                        format!("{:.1}", r.active_hours),
+                        r.cost_per_hour
+                            .map(|v| format!("${v:.2}"))
+                            .unwrap_or_else(|| "-".into()),
+                        r.messages.to_string(),
+                        r.cost_per_message
+                            .map(|v| format!("${v:.2}"))
+                            .unwrap_or_else(|| "-".into()),
+                        if r.is_git_repo {
+                            r.commits.to_string()
+                        } else {
+                            "-".into()
+                        },
+                        if r.is_git_repo {
+                            r.merged_prs.to_string()
+                        } else {
+                            "-".into()
+                        },
+                        r.cost_per_commit
+                            .map(|v| format!("${v:.2}"))
+                            .unwrap_or_else(|| "-".into()),
+                    ]);
+                }
+                println!("{table}");
+                println!(
+                    "{} projects ({} git) | {:.1} active hrs | {} messages | {} commits | {} merged PRs | ${:.2} total spend",
+                    rep.projects_total,
+                    rep.repos_scanned,
+                    rep.total_active_hours,
+                    rep.total_messages,
+                    rep.total_commits,
+                    rep.total_merged_prs,
+                    rep.total_all_spend_usd
+                );
+            } else {
+                table.set_header(vec![
+                    "Project",
+                    "Spend",
+                    "Active hrs",
+                    "$/Hr",
+                    "Messages",
+                    "$/Msg",
+                ]);
+                for r in rep.rows.iter().take(25) {
+                    table.add_row(vec![
+                        r.repo_label.clone(),
+                        format!("${:.2}", r.spend_usd),
+                        format!("{:.1}", r.active_hours),
+                        r.cost_per_hour
+                            .map(|v| format!("${v:.2}"))
+                            .unwrap_or_else(|| "-".into()),
+                        r.messages.to_string(),
+                        r.cost_per_message
+                            .map(|v| format!("${v:.2}"))
+                            .unwrap_or_else(|| "-".into()),
+                    ]);
+                }
+                println!("{table}");
+                println!(
+                    "{} projects | {:.1} active hrs | {} messages | ${:.2} total spend",
+                    rep.projects_total,
+                    rep.total_active_hours,
+                    rep.total_messages,
+                    rep.total_all_spend_usd
+                );
             }
-            println!("{table}");
-            println!(
-                "Scanned {} repos | {} commits | {} merged PRs | ${:.2} total spend",
-                rep.repos_scanned, rep.total_commits, rep.total_merged_prs, rep.total_spend_usd
-            );
         }
     }
     Ok(())

@@ -131,8 +131,13 @@ export interface SessionDetailResp {
 
 export interface ToolsResp {
   total_cost_usd: number;
+  sleep_wait_usd: number;
+  sleep_wait_share_pct: number;
+  error_usd: number;
+  error_share_pct: number;
   ci_waste_usd: number;
   ci_waste_share_pct: number;
+  ci_calls: number;
   ci_plus_build_usd: number;
   ci_plus_build_share_pct: number;
   categories: {
@@ -170,12 +175,14 @@ export interface RoiResp {
   total_spend_usd: number;
   total_all_spend_usd: number;
   total_active_hours: number;
+  total_messages: number;
   total_commits: number;
   total_merged_prs: number;
   rows: {
     repo_label: string;
     is_git_repo: boolean;
     sessions: number;
+    messages: number;
     spend_usd: number;
     active_hours: number;
     commits: number;
@@ -185,6 +192,7 @@ export interface RoiResp {
     cost_per_100_loc: number | null;
     cost_per_merged_pr: number | null;
     cost_per_hour: number | null;
+    cost_per_message: number | null;
   }[];
 }
 

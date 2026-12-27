@@ -341,6 +341,9 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        assert!(store.delete_outcome("out-1").unwrap());
+        assert!(!store.delete_outcome("out-1").unwrap());
+        assert!(store.list_outcomes(None, None, None).unwrap().is_empty());
         drop(store);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
