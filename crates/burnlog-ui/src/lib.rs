@@ -880,6 +880,7 @@ mod tests {
                 is_ci_log: false,
                 is_sleep_wait: false,
                 git_commit_sha: None,
+                program: None,
             }],
             replace_sessions: Vec::new(),
         };

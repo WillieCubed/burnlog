@@ -292,11 +292,21 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(version, "2");
+            assert_eq!(version, "3");
             let sessions = store.list_sessions(None).unwrap();
             assert_eq!(sessions.len(), 1);
             assert_eq!(sessions[0].work_mode, None);
             assert_eq!(sessions[0].user_prompts, 0);
+            let mut stmt = store
+                .conn()
+                .prepare("PRAGMA table_info(tool_calls)")
+                .unwrap();
+            let cols: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert!(cols.iter().any(|c| c == "program"));
         }
 
         let store = IndexStore::open(&db_path).unwrap();

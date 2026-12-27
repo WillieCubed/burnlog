@@ -27,11 +27,21 @@ pub fn query_hours(
     filter: &QueryFilter,
     gap_minutes: i64,
 ) -> Result<HoursReport> {
+    query_hours_with_tz(store, filter, gap_minutes, false)
+}
+
+/// Merge 1-minute epoch buckets, parsing date filter bounds in local time when requested.
+pub fn query_hours_with_tz(
+    store: &IndexStore,
+    filter: &QueryFilter,
+    gap_minutes: i64,
+    use_local_tz: bool,
+) -> Result<HoursReport> {
     let allowed_sessions: HashSet<String> = filtered_deduped_sessions(store, filter)?
         .into_iter()
         .map(|s| s.session_key)
         .collect();
-    let tf = SqlTurnFilter::from_query(filter);
+    let tf = SqlTurnFilter::from_query_in_tz(filter, use_local_tz);
     let sql = format!(
         "SELECT s.session_key, s.source, t.timestamp_ms, t.cost_usd, t.request_key
          FROM turns t

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
-use burnlog_core::{IndexStore, TokenCounts, mcp_category};
+use burnlog_core::{IndexStore, RulesEngine, TokenCounts};
 use burnlog_pricing::PricingResolver;
 use serde::Serialize;
 
@@ -13,6 +13,9 @@ use crate::shared::filtered_deduped_sessions;
 #[derive(Debug, Clone, Serialize)]
 pub struct BloatCategoryRow {
     pub category: String,
+    pub rule_name: String,
+    pub is_user_rule: bool,
+    pub is_waste: bool,
     pub attributed_bloat_usd: f64,
     pub share_of_total_pct: f64,
     pub calls: usize,
@@ -53,7 +56,6 @@ struct TurnLite {
 }
 
 struct ToolLite {
-    turn_id: String,
     category: String,
     payload_bytes: u64,
     est_tokens: u64,
@@ -71,11 +73,22 @@ pub fn query_bloat(
     filter: &QueryFilter,
     limit: usize,
 ) -> Result<BloatReport> {
+    query_bloat_with_rules(store, pricing, filter, limit, &RulesEngine::default())
+}
+
+/// Attribute context-carry cost across tool calls grouped through `rules`.
+pub fn query_bloat_with_rules(
+    store: &IndexStore,
+    pricing: &PricingResolver,
+    filter: &QueryFilter,
+    limit: usize,
+    rules: &RulesEngine,
+) -> Result<BloatReport> {
     let sess_src: HashMap<String, String> = filtered_deduped_sessions(store, filter)?
         .into_iter()
         .map(|s| (s.session_key, s.source))
         .collect();
-    let tf = SqlTurnFilter::from_query(filter);
+    let tf = SqlTurnFilter::from_query_in_tz(filter, rules.use_local_tz());
 
     let mut turns_by_sess: HashMap<String, Vec<TurnLite>> = HashMap::new();
     let mut kept_turns: HashSet<(String, String)> = HashSet::new();
@@ -127,39 +140,45 @@ pub fn query_bloat(
     }
 
     let mut tools_by_sess: HashMap<String, HashMap<String, Vec<ToolLite>>> = HashMap::new();
+    let mut cat_meta: HashMap<String, (String, bool, bool)> = HashMap::new();
     let c_sql = format!(
-        "SELECT c.session_key, c.turn_id, c.tool_name, c.category, c.output_bytes + c.image_bytes, c.est_injected_tokens
+        "SELECT c.session_key, c.turn_id, c.tool_name, c.category, c.output_bytes + c.image_bytes,
+                c.est_injected_tokens, c.program, c.is_ci_poll, c.is_ci_log, c.is_sleep_wait
          {TOOL_CALL_JOIN}
          {}",
         tf.where_clause(false)
     );
     let mut c_stmt = store.conn().prepare(&c_sql)?;
     for row in c_stmt.query_map(tf.params(), |r| {
-        let tool_name: String = r.get(2)?;
-        let raw_cat: String = r.get(3)?;
-        let category = if raw_cat == "mcp_tools" {
-            mcp_category(&tool_name).unwrap_or(raw_cat)
-        } else {
-            raw_cat
-        };
         Ok((
             r.get::<_, String>(0)?,
-            ToolLite {
-                turn_id: r.get(1)?,
-                category,
-                payload_bytes: r.get::<_, i64>(4)?.max(0) as u64,
-                est_tokens: r.get::<_, i64>(5)?.max(0) as u64,
-            },
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?.max(0) as u64,
+            r.get::<_, i64>(5)?.max(0) as u64,
+            r.get::<_, Option<String>>(6)?,
+            r.get::<_, i32>(7)? != 0,
+            r.get::<_, i32>(8)? != 0,
+            r.get::<_, i32>(9)? != 0,
         ))
     })? {
-        let (sk, tc) = row?;
-        if kept_turns.contains(&(sk.clone(), tc.turn_id.clone())) {
+        let (sk, turn_id, tool_name, raw_cat, payload_bytes, est_tokens, program, p, l, w) = row?;
+        if kept_turns.contains(&(sk.clone(), turn_id.clone())) {
+            let m = rules.classify_call(&tool_name, program.as_deref(), &raw_cat, p || l || w);
+            cat_meta
+                .entry(m.category.clone())
+                .or_insert((m.rule_name, m.is_user_rule, m.is_waste));
             tools_by_sess
                 .entry(sk)
                 .or_default()
-                .entry(tc.turn_id.clone())
+                .entry(turn_id)
                 .or_default()
-                .push(tc);
+                .push(ToolLite {
+                    category: m.category,
+                    payload_bytes,
+                    est_tokens,
+                });
         }
     }
 
@@ -215,17 +234,24 @@ pub fn query_bloat(
     let denom = if grand_total > 0.0 { grand_total } else { 1.0 };
     let mut by_category: Vec<BloatCategoryRow> = cat_bloat
         .into_iter()
-        .map(
-            |(category, (usd, calls, bytes, est_tok))| BloatCategoryRow {
+        .map(|(category, (usd, calls, bytes, est_tok))| {
+            let (rule_name, is_user_rule, is_waste) = cat_meta
+                .get(&category)
+                .cloned()
+                .unwrap_or_else(|| (format!("builtin:{category}"), false, false));
+            BloatCategoryRow {
                 category,
+                rule_name,
+                is_user_rule,
+                is_waste,
                 attributed_bloat_usd: usd,
                 share_of_total_pct: usd / denom * 100.0,
                 calls,
                 injected_mb: bytes as f64 / 1e6,
                 est_injected_tokens: est_tok,
                 avg_bloat_per_call_usd: if calls > 0 { usd / calls as f64 } else { 0.0 },
-            },
-        )
+            }
+        })
         .collect();
     by_category.sort_by(|a, b| {
         b.attributed_bloat_usd
@@ -419,7 +445,6 @@ mod tests {
         tools.insert(
             "t1".into(),
             vec![ToolLite {
-                turn_id: "t1".into(),
                 category: "images_and_screenshots".into(),
                 payload_bytes: 5_000_000,
                 est_tokens: 40_000,
@@ -503,6 +528,7 @@ mod tests {
             is_ci_log: false,
             is_sleep_wait: false,
             git_commit_sha: None,
+            program: None,
         };
 
         let mut store = IndexStore::open_in_memory().unwrap();

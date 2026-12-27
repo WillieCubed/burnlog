@@ -21,7 +21,7 @@ use crate::{
     open_buffered_reader,
 };
 
-pub const PARSER_VERSION: u32 = 3;
+pub const PARSER_VERSION: u32 = 4;
 
 pub struct ClaudeAdapter;
 
@@ -274,6 +274,7 @@ impl SourceAdapter for ClaudeAdapter {
                                 is_ci_log: cls.is_ci_log,
                                 is_sleep_wait: cls.is_sleep_wait,
                                 git_commit_sha: None,
+                                program: cls.program,
                             },
                         );
                     }
@@ -340,6 +341,7 @@ impl SourceAdapter for ClaudeAdapter {
                                     is_ci_log: false,
                                     is_sleep_wait: false,
                                     git_commit_sha: None,
+                                    program: None,
                                 },
                             );
                         }

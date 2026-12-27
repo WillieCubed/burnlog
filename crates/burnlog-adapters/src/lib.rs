@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
 use anyhow::Result;
-use burnlog_core::{DiscoveryRoots, FileCursor, IndexStore, ParseBatch, TokenCounts};
+use burnlog_core::{DiscoveryRoots, FileCursor, IndexStore, ParseBatch, RulesEngine, TokenCounts};
 use burnlog_pricing::PricingResolver;
 use rayon::prelude::*;
 
@@ -277,7 +277,19 @@ pub fn run_indexer(
     ctx: &AdapterContext,
 ) -> Result<IndexStats> {
     let adapters = default_adapters();
-    run_indexer_with_adapters(store, roots, pricing, ctx, &adapters)
+    run_indexer_with_adapters(store, roots, pricing, ctx, &adapters, None)
+}
+
+/// Run incremental parallel discovery while honoring `[collect]` skips from `rules`.
+pub fn run_indexer_with_rules(
+    store: &mut IndexStore,
+    roots: &DiscoveryRoots,
+    pricing: &PricingResolver,
+    ctx: &AdapterContext,
+    rules: &RulesEngine,
+) -> Result<IndexStats> {
+    let adapters = default_adapters();
+    run_indexer_with_adapters(store, roots, pricing, ctx, &adapters, Some(rules))
 }
 
 fn run_indexer_with_adapters(
@@ -286,6 +298,7 @@ fn run_indexer_with_adapters(
     pricing: &PricingResolver,
     ctx: &AdapterContext,
     adapters: &[Box<dyn SourceAdapter>],
+    rules: Option<&RulesEngine>,
 ) -> Result<IndexStats> {
     let t0 = Instant::now();
     let profile = std::env::var("BURNLOG_PROFILE").is_ok();
@@ -297,6 +310,9 @@ fn run_indexer_with_adapters(
         if let Some(ref f) = only
             && f != adapter.id()
         {
+            continue;
+        }
+        if rules.is_some_and(|r| r.should_skip_agent(adapter.id())) {
             continue;
         }
         let a0 = Instant::now();
@@ -339,6 +355,25 @@ fn run_indexer_with_adapters(
             cur.parser_version = 0;
             parse(target, Some(&cur))
         }));
+        if let Some(r) = rules
+            && !r.skip_folders().is_empty()
+        {
+            for batch in &mut batches {
+                let skipped: HashSet<String> = batch
+                    .sessions
+                    .iter()
+                    .filter(|s| r.should_skip_folder(s.cwd_primary.as_deref()))
+                    .map(|s| s.session_key.clone())
+                    .collect();
+                if !skipped.is_empty() {
+                    batch.sessions.retain(|s| !skipped.contains(&s.session_key));
+                    batch.turns.retain(|t| !skipped.contains(&t.session_key));
+                    batch
+                        .tool_calls
+                        .retain(|tc| !skipped.contains(&tc.session_key));
+                }
+            }
+        }
         let err_count = errored.into_inner();
         stats.files_errored += err_count;
         let parse_ms = parse_t0.elapsed().as_millis();
@@ -728,7 +763,7 @@ mod tests {
             vec![Box::new(FailingAdapter), Box::new(SingleSessionAdapter)];
 
         let stats =
-            run_indexer_with_adapters(&mut store, &roots, &pricing, &ctx, &adapters).unwrap();
+            run_indexer_with_adapters(&mut store, &roots, &pricing, &ctx, &adapters, None).unwrap();
         assert_eq!(stats.files_discovered, 2);
         assert_eq!(stats.files_updated, 1);
         assert_eq!(stats.files_errored, 1);

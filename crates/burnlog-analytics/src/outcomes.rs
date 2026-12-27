@@ -296,6 +296,7 @@ mod tests {
                         is_ci_log: false,
                         is_sleep_wait: false,
                         git_commit_sha: Some("abc123".into()),
+                        program: None,
                     },
                     ToolCallRecord {
                         session_key: "dev-a:claude:s1".into(),
@@ -315,6 +316,7 @@ mod tests {
                         is_sleep_wait: false,
                         // Duplicate commit SHA must only be counted once.
                         git_commit_sha: Some("abc123".into()),
+                        program: None,
                     },
                 ],
                 ..Default::default()

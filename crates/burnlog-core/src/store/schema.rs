@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS tool_calls (
     is_ci_log           INTEGER NOT NULL DEFAULT 0,
     is_sleep_wait       INTEGER NOT NULL DEFAULT 0,
     git_commit_sha      TEXT,
+    program             TEXT,
     PRIMARY KEY (session_key, call_id)
 );
 CREATE INDEX IF NOT EXISTS idx_tool_calls_session_ts ON tool_calls(session_key, timestamp_ms);
@@ -145,6 +146,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL)
         .context("failed to initialize burnlog SQLite schema")?;
     migrate_v2(conn).context("failed to apply burnlog SQLite v2 migration")?;
+    migrate_v3(conn).context("failed to apply burnlog SQLite v3 migration")?;
     // Opening a current index must not write to it, because the UI server treats any change to
     // the index file as new data and drops its cached responses.
     conn.execute(
@@ -185,5 +187,16 @@ fn migrate_v2(conn: &Connection) -> Result<()> {
          );
          CREATE INDEX IF NOT EXISTS idx_outcomes_project_ts ON outcomes(project_key, occurred_ms);",
     )?;
+    Ok(())
+}
+
+fn migrate_v3(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(tool_calls)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !cols.iter().any(|c| c == "program") {
+        conn.execute("ALTER TABLE tool_calls ADD COLUMN program TEXT", [])?;
+    }
     Ok(())
 }

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use anyhow::Result;
 use burnlog_core::{IndexStore, TokenCounts};
 use burnlog_pricing::PricingResolver;
-use chrono::{DateTime, Datelike};
+use chrono::{DateTime, Datelike, Local, TimeZone};
 use serde::Serialize;
 
 pub use crate::filter::QueryFilter;
@@ -49,7 +49,11 @@ pub(crate) struct SqlTurnFilter {
 
 impl SqlTurnFilter {
     pub(crate) fn from_query(filter: &QueryFilter) -> Self {
-        let (since_ms, until_ms) = filter.bounds_ms();
+        Self::from_query_in_tz(filter, false)
+    }
+
+    pub(crate) fn from_query_in_tz(filter: &QueryFilter, use_local_tz: bool) -> Self {
+        let (since_ms, until_ms) = filter.bounds_ms_in_tz(use_local_tz);
         let model_like = filter
             .model
             .as_deref()
@@ -243,7 +247,27 @@ pub fn query_rollup(
     pricing: Option<&PricingResolver>,
     plan_name: Option<&str>,
 ) -> Result<RollupReport> {
-    rollup(store, granularity, filter, pricing, plan_name, false)
+    rollup(store, granularity, filter, pricing, plan_name, false, false)
+}
+
+/// Compute a rollup using local timezone day/week/month boundaries when `use_local_tz` is true.
+pub fn query_rollup_with_tz(
+    store: &IndexStore,
+    granularity: &str,
+    filter: &QueryFilter,
+    pricing: Option<&PricingResolver>,
+    plan_name: Option<&str>,
+    use_local_tz: bool,
+) -> Result<RollupReport> {
+    rollup(
+        store,
+        granularity,
+        filter,
+        pricing,
+        plan_name,
+        false,
+        use_local_tz,
+    )
 }
 
 /// The same rollup as [`query_rollup`], with each row also split by model.
@@ -254,7 +278,27 @@ pub fn query_rollup_by_model(
     pricing: Option<&PricingResolver>,
     plan_name: Option<&str>,
 ) -> Result<RollupReport> {
-    rollup(store, granularity, filter, pricing, plan_name, true)
+    rollup(store, granularity, filter, pricing, plan_name, true, false)
+}
+
+/// The same rollup as [`query_rollup_by_model`], honoring local timezone when requested.
+pub fn query_rollup_by_model_with_tz(
+    store: &IndexStore,
+    granularity: &str,
+    filter: &QueryFilter,
+    pricing: Option<&PricingResolver>,
+    plan_name: Option<&str>,
+    use_local_tz: bool,
+) -> Result<RollupReport> {
+    rollup(
+        store,
+        granularity,
+        filter,
+        pricing,
+        plan_name,
+        true,
+        use_local_tz,
+    )
 }
 
 fn rollup(
@@ -264,10 +308,11 @@ fn rollup(
     pricing: Option<&PricingResolver>,
     plan_name: Option<&str>,
     by_model: bool,
+    use_local_tz: bool,
 ) -> Result<RollupReport> {
     let deduped = filtered_deduped_sessions(store, filter)?;
     let allowed_sessions: HashSet<String> = deduped.into_iter().map(|s| s.session_key).collect();
-    let tf = SqlTurnFilter::from_query(filter);
+    let tf = SqlTurnFilter::from_query_in_tz(filter, use_local_tz);
     let sql = format!(
         "SELECT s.session_key, s.source, s.native_id,
                 t.model, t.timestamp_ms,
@@ -338,11 +383,11 @@ fn rollup(
 
         let dedup_id = format!("{source}:{native_id}");
         let bucket_key = match granularity {
-            "daily" => format_date_bucket(ts_ms, "day"),
-            "weekly" => format_date_bucket(ts_ms, "week"),
-            "monthly" => format_date_bucket(ts_ms, "month"),
+            "daily" => format_date_bucket(ts_ms, "day", use_local_tz),
+            "weekly" => format_date_bucket(ts_ms, "week", use_local_tz),
+            "monthly" => format_date_bucket(ts_ms, "month", use_local_tz),
             "session" => dedup_id.clone(),
-            _ => format_date_bucket(ts_ms, "day"),
+            _ => format_date_bucket(ts_ms, "day", use_local_tz),
         };
 
         let acc = buckets.entry(bucket_key).or_default();
@@ -528,9 +573,30 @@ pub fn query_blocks(
 
 /// Read-only sub-20ms query backing `burnlog statusline`.
 pub fn query_statusline(store: &IndexStore, now_ms: i64) -> Result<StatuslineSnapshot> {
+    query_statusline_with_tz(store, now_ms, false)
+}
+
+/// Read-only statusline query using local midnight for `today_usd` when `use_local_tz` is true.
+pub fn query_statusline_with_tz(
+    store: &IndexStore,
+    now_ms: i64,
+    use_local_tz: bool,
+) -> Result<StatuslineSnapshot> {
     const DAY_MS: i64 = 24 * 3600 * 1000;
     const BLOCK_MS: i64 = 5 * 3600 * 1000;
-    let day_start = (now_ms / DAY_MS) * DAY_MS;
+    let day_start = if use_local_tz {
+        DateTime::from_timestamp_millis(now_ms)
+            .map(|dt| {
+                let d = dt.with_timezone(&Local).date_naive();
+                d.and_hms_opt(0, 0, 0)
+                    .and_then(|ndt| Local.from_local_datetime(&ndt).earliest())
+                    .map(|ldt| ldt.timestamp_millis())
+                    .unwrap_or((now_ms / DAY_MS) * DAY_MS)
+            })
+            .unwrap_or((now_ms / DAY_MS) * DAY_MS)
+    } else {
+        (now_ms / DAY_MS) * DAY_MS
+    };
     let block_start = (now_ms / BLOCK_MS) * BLOCK_MS;
 
     let deduped = filtered_deduped_sessions(store, &QueryFilter::default())?;
@@ -589,13 +655,25 @@ pub fn query_statusline(store: &IndexStore, now_ms: i64) -> Result<StatuslineSna
     })
 }
 
-fn format_date_bucket(ts_ms: i64, mode: &str) -> String {
+fn format_date_bucket(ts_ms: i64, mode: &str, use_local_tz: bool) -> String {
     if ts_ms <= 0 {
         return "undated".to_string();
     }
     let Some(dt) = DateTime::from_timestamp_millis(ts_ms) else {
         return "undated".to_string();
     };
+    if use_local_tz {
+        let ldt = dt.with_timezone(&Local);
+        return match mode {
+            "day" => ldt.format("%Y-%m-%d").to_string(),
+            "week" => {
+                let iso = ldt.iso_week();
+                format!("{:04}-W{:02}", iso.year(), iso.week())
+            }
+            "month" => ldt.format("%Y-%m").to_string(),
+            _ => ldt.format("%Y-%m-%d").to_string(),
+        };
+    }
     match mode {
         "day" => dt.format("%Y-%m-%d").to_string(),
         "week" => {

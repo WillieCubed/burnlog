@@ -3,6 +3,7 @@
 pub mod config;
 pub mod model;
 pub mod paths;
+pub mod rules;
 pub mod store;
 
 pub use config::{BurnlogConfig, DeviceConfig, DevicesConfig, ProjectsManifest};
@@ -14,6 +15,10 @@ pub use model::{
 pub use paths::{
     DiscoveryRoots, cache_dir, config_dir, ensure_parent_dir, expand_home, index_db_path,
     local_device_id, local_home, normalize_home_tilde,
+};
+pub use rules::{
+    CategoryMatch, CategoryRule, CollectRules, DEFAULT_IDLE_MINUTES, LabelRule, RuleDescriptor,
+    RulesConfig, RulesEngine, TimeRules, builtin_category_rules,
 };
 pub use store::{IndexStore, SCHEMA_VERSION, now_ms, open_readonly_sqlite};
 

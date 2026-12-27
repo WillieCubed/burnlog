@@ -119,8 +119,8 @@ impl IndexStore {
                 "INSERT INTO tool_calls (
                     session_key, turn_id, call_id, tool_name, category, timestamp_ms,
                     duration_ms, input_bytes, output_bytes, image_bytes, est_injected_tokens,
-                    is_error, is_ci_poll, is_ci_log, is_sleep_wait, git_commit_sha
-                ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+                    is_error, is_ci_poll, is_ci_log, is_sleep_wait, git_commit_sha, program
+                ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
                 ON CONFLICT(session_key, call_id) DO UPDATE SET
                     turn_id = CASE WHEN excluded.turn_id != '' THEN excluded.turn_id ELSE tool_calls.turn_id END,
                     tool_name = CASE WHEN excluded.tool_name != '' THEN excluded.tool_name ELSE tool_calls.tool_name END,
@@ -151,7 +151,8 @@ impl IndexStore {
                     is_ci_poll = MAX(excluded.is_ci_poll, tool_calls.is_ci_poll),
                     is_ci_log = MAX(excluded.is_ci_log, tool_calls.is_ci_log),
                     is_sleep_wait = MAX(excluded.is_sleep_wait, tool_calls.is_sleep_wait),
-                    git_commit_sha = COALESCE(excluded.git_commit_sha, tool_calls.git_commit_sha)",
+                    git_commit_sha = COALESCE(excluded.git_commit_sha, tool_calls.git_commit_sha),
+                    program = COALESCE(excluded.program, tool_calls.program)",
             )?;
             for tc in &batch.tool_calls {
                 stmt.execute(params![
@@ -171,6 +172,7 @@ impl IndexStore {
                     tc.is_ci_log as i32,
                     tc.is_sleep_wait as i32,
                     tc.git_commit_sha,
+                    tc.program,
                 ])?;
             }
         }
@@ -502,6 +504,7 @@ mod tests {
                 is_ci_log: false,
                 is_sleep_wait: false,
                 git_commit_sha: None,
+                program: None,
             }],
             replace_sessions: vec![],
         };
@@ -526,6 +529,7 @@ mod tests {
                 is_ci_log: false,
                 is_sleep_wait: false,
                 git_commit_sha: None,
+                program: None,
             }],
             replace_sessions: vec![],
         };
