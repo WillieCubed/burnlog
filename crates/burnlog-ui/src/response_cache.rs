@@ -44,16 +44,22 @@ pub(crate) struct InputStamps {
     index: Option<FileStamp>,
     wal: Option<FileStamp>,
     manifest: Option<FileStamp>,
+    rules: Option<FileStamp>,
 }
 
 impl InputStamps {
-    pub(crate) fn read(index_path: &Path, manifest_path: Option<&Path>) -> Self {
+    pub(crate) fn read(
+        index_path: &Path,
+        manifest_path: Option<&Path>,
+        rules_path: Option<&Path>,
+    ) -> Self {
         let mut wal_path = OsString::from(index_path);
         wal_path.push("-wal");
         Self {
             index: FileStamp::read(index_path),
             wal: FileStamp::read(Path::new(&wal_path)),
             manifest: manifest_path.and_then(FileStamp::read),
+            rules: rules_path.and_then(FileStamp::read),
         }
     }
 }

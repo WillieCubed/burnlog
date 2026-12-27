@@ -1,6 +1,6 @@
 import { Fragment } from "preact";
 import { useMemo, useState } from "preact/hooks";
-import { InsightsResp, ProjectsResp, fmtNum, fmtTok, fmtUsd } from "../api";
+import { InsightsResp, LabelsResp, ProjectsResp, fmtNum, fmtTok, fmtUsd } from "../api";
 import { TreemapChart, TreemapNode } from "../charts";
 import { SortDir, SortHeader, TableSearch, toggleSort } from "../components/TableControls";
 import { RANGE_PRESETS } from "../hooks/useTabData";
@@ -24,6 +24,7 @@ function slugOf(key: string): string {
 export function ProjectsView({
   data,
   tree,
+  labels,
   scopePrefix,
   copiedPath,
   immersive,
@@ -39,6 +40,7 @@ export function ProjectsView({
   data: ProjectsResp;
   tree: { org: ProjectsResp; product: ProjectsResp; repo: ProjectsResp } | null;
   insights?: InsightsResp | null;
+  labels?: LabelsResp | null;
   scopePrefix: string | null;
   copiedPath: string | null;
   immersive: boolean;
@@ -56,6 +58,9 @@ export function ProjectsView({
   const [hoveredNode, setHoveredNode] = useState<TreemapNode | null>(null);
   const [hoveredRowKey, setHoveredRowKey] = useState<string | null>(null);
   const [tableQuery, setTableQuery] = useState("");
+  const [viewMode, setViewMode] = useState<"map" | "labels">("map");
+  const hasUserLabels = Boolean(labels?.rows.some((r) => r.is_user_label));
+  const showLabelsView = !immersive && hasUserLabels && viewMode === "labels" && labels;
 
   const handleSort = (col: ProjectSortKey) => {
     const [k, d] = toggleSort(sortKey, sortDir, col, col === "label" ? "asc" : "desc");
@@ -258,6 +263,81 @@ export function ProjectsView({
 
   return (
     <div class={immersive ? "section-stack is-immersive" : "section-stack"}>
+      {!immersive && hasUserLabels && (
+        <div class="roi-toolbar">
+          <div class="segmented" role="tablist" aria-label="Projects view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "map"}
+              class={viewMode === "map" ? "active" : ""}
+              onClick={() => setViewMode("map")}
+            >
+              Spend map
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "labels"}
+              class={viewMode === "labels" ? "active" : ""}
+              onClick={() => setViewMode("labels")}
+            >
+              Labels
+            </button>
+          </div>
+        </div>
+      )}
+      {showLabelsView ? (
+        <div class="card">
+          <div class="panel-head">
+            <h2 class="panel-title">Labels</h2>
+            {labels.overlapping && (
+              <span class="badge info">Overlapping labels — total counts each session once</span>
+            )}
+          </div>
+          <div class="table-wrap" role="region" aria-label="Labels table" tabIndex={0}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Label / Folder</th>
+                  <th class="num">Spend</th>
+                  <th class="num">Share</th>
+                  <th class="num">Sessions</th>
+                  <th class="num">Active hrs</th>
+                  <th class="num">Messages</th>
+                  <th class="num">Context</th>
+                </tr>
+              </thead>
+              <tbody>
+                {labels.rows.map((r) => (
+                  <tr key={r.label}>
+                    <td>
+                      <span class="cell-with-icon">
+                        <span class={r.is_user_label ? "cell-primary" : "mono muted"}>
+                          {r.label}
+                        </span>
+                        {r.is_user_label && <span class="badge ok">label</span>}
+                      </span>
+                    </td>
+                    <td class="num">{fmtUsd(r.spend_usd)}</td>
+                    <td class="num">{r.share_pct.toFixed(1)}%</td>
+                    <td class="num">{fmtNum(r.sessions)}</td>
+                    <td class="num">{fmtNum(r.active_hours, 1)}</td>
+                    <td class="num">{fmtNum(r.messages)}</td>
+                    <td class="num">{fmtUsd(r.context_cost_usd)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div class="muted" style="font-size:13px; margin-top:12px;">
+            Total: <strong>{fmtUsd(labels.total_cost_usd)}</strong> ·{" "}
+            {fmtNum(labels.total_sessions)} sessions · {fmtNum(labels.total_active_hours, 1)} active
+            hrs · {fmtNum(labels.total_messages)} messages
+          </div>
+        </div>
+      ) : (
+        <>
       <div class={immersive ? "card spend-map-card immersive" : "card spend-map-card"}>
         {immersive ? (
           <div class="spend-map-bar">
@@ -505,6 +585,8 @@ export function ProjectsView({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

@@ -111,6 +111,15 @@ export function OverviewView({
 
   return (
     <>
+      {data.skipped_notice && (
+        <div
+          class="card"
+          role="status"
+          style="margin-bottom:16px; padding:10px 14px; font-size:13px; color:var(--wc-muted);"
+        >
+          {data.skipped_notice}
+        </div>
+      )}
       <div class="grid-kpi">
         <div class="card">
           <div class="kpi-label">

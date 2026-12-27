@@ -721,7 +721,7 @@ pub(crate) fn run_tools(cfg: &BurnlogConfig, other: bool, args: &FilterArgs) -> 
                 "Waiting: ${:.2} ({:.1}%) | Errors: ${:.2} ({:.1}%)",
                 rep.sleep_wait_usd, rep.sleep_wait_share_pct, rep.error_usd, rep.error_share_pct
             );
-            if rep.ci_calls > 0 || rep.ci_waste_usd > 0.0 {
+            if rep.ci_calls > 0 {
                 println!(
                     "CI waits & logs: ${:.2} ({:.1}%) | Including build/test: ${:.2} ({:.1}%)",
                     rep.ci_waste_usd,
