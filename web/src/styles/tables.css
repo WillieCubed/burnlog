@@ -510,6 +510,13 @@ tr.row-selected-turn td {
   }
 }
 
+@container shell (max-width: 34rem) {
+  /* Move secondary columns into the expanded row on phones so primary columns fit without clipping. */
+  .narrow-hide {
+    display: none;
+  }
+}
+
 @container shell (max-width: 20rem) {
   .card {
     padding: 16px;
