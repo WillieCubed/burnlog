@@ -275,6 +275,7 @@ export function BloatView({
                     sortKey={sortKey}
                     sortDir={sortDir}
                     align="num"
+                    className="narrow-hide"
                     onSort={handleSort}
                   />
                 </tr>
@@ -323,7 +324,7 @@ export function BloatView({
                           </td>
                           <td class="num">{fmtUsd(c.attributed_bloat_usd)}</td>
                           <td class="num">{fmtNum(c.calls)}</td>
-                          <td class="num">{fmtNum(c.injected_mb, 1)} MB</td>
+                          <td class="num narrow-hide">{fmtNum(c.injected_mb, 1)} MB</td>
                         </tr>
                         {open && (
                           <tr class="detail-row">
@@ -352,6 +353,10 @@ export function BloatView({
                                 <div class="detail-kv">
                                   <span>Image payload</span>
                                   <strong>{meta ? `${fmtNum(meta.image_mb, 1)} MB` : "—"}</strong>
+                                </div>
+                                <div class="detail-kv">
+                                  <span>Payload</span>
+                                  <strong>{fmtNum(c.injected_mb, 1)} MB</strong>
                                 </div>
                                 {c.rule_name && (
                                   <div class="detail-kv">

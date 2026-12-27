@@ -20,6 +20,7 @@ export function SortHeader<K extends string>({
   sortKey,
   sortDir,
   align,
+  className,
   tooltip,
   onSort,
 }: {
@@ -28,13 +29,15 @@ export function SortHeader<K extends string>({
   sortKey: K;
   sortDir: SortDir;
   align?: "num";
+  className?: string;
   tooltip?: { title: string; body: string };
   onSort: (col: K) => void;
 }) {
   const active = sortKey === col;
+  const thClass = [align, className].filter(Boolean).join(" ") || undefined;
   return (
     <th
-      class={align}
+      class={thClass}
       aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
     >
       <span class="th-inner">
