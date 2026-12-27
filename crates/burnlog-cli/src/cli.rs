@@ -88,9 +88,9 @@ pub(crate) enum Commands {
     Models(FilterArgs),
     /// 5-hour billing window rollups and burn-rate projections
     Blocks(FilterArgs),
-    /// Org, project (product), or folder (repo) attribution report with reconciliation check
+    /// Org, project (product), folder (repo), or label attribution report
     Report {
-        /// Grouping level: org, project (or product), folder (or repo)
+        /// Grouping level: org, project (or product), folder (or repo), or label
         #[arg(long, alias = "by", default_value = "org")]
         level: String,
         #[arg(long)]
@@ -120,13 +120,20 @@ pub(crate) enum Commands {
     },
     /// Active wall-clock hours, session-hours, concurrency, and $/hr
     Hours {
-        #[arg(long, default_value_t = 15)]
-        gap_minutes: i64,
+        /// Idle bridge gap in minutes (defaults to `time.idle_minutes` in rules.toml, or 15)
+        #[arg(long)]
+        gap_minutes: Option<i64>,
         #[command(flatten)]
         filter: FilterArgs,
     },
-    /// Tool-call spend, errors, durations, payload sizes, and CI waste
-    Tools(FilterArgs),
+    /// Tool-call spend, errors, durations, payload sizes, and waste
+    Tools {
+        /// List the most expensive shell programs not matched by any rule
+        #[arg(long)]
+        other: bool,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
     /// Cost of resending each tool's output on later turns
     Bloat {
         #[arg(long, default_value_t = 15)]
@@ -208,6 +215,64 @@ pub(crate) enum Commands {
         format: ImportFormat,
         #[arg(long)]
         path: PathBuf,
+    },
+    /// Inspect, test, preview, and validate grouping rules in rules.toml
+    Rules {
+        #[command(subcommand)]
+        action: Option<RulesCmd>,
+    },
+    /// Attach, list, or remove custom labels stored in rules.toml
+    Label {
+        /// Label name to create or update
+        name: Option<String>,
+        /// Match sessions whose folder is inside this path
+        #[arg(long = "folder")]
+        folders: Vec<String>,
+        /// Match sessions whose title contains this text
+        #[arg(long = "title")]
+        titles: Vec<String>,
+        /// Match sessions by session key or native ID prefix
+        #[arg(long = "session")]
+        sessions: Vec<String>,
+        /// List configured labels
+        #[arg(long)]
+        list: bool,
+        /// Remove a label by name
+        #[arg(long)]
+        remove: Option<String>,
+        /// Optional rules file path (defaults to ~/.config/burnlog/rules.toml)
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum RulesCmd {
+    /// List active user and built-in rules
+    List {
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
+    /// Show which category and rule match a shell command or tool name
+    Test {
+        /// Shell command or tool name to classify
+        input: String,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Show spend gained or lost per category under rules.toml compared to defaults
+    Preview {
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
+    /// Report configuration issues, shadowed rules, and rules matching nothing in the index
+    Check {
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        no_refresh: bool,
     },
 }
 

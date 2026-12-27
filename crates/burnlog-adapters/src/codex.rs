@@ -23,7 +23,7 @@ use crate::{
     open_buffered_reader,
 };
 
-pub const PARSER_VERSION: u32 = 4;
+pub const PARSER_VERSION: u32 = 5;
 
 // A forked session's log opens with its parent's history, written out in one burst.
 // The gap before the fork's own first record is the only marker every Codex version
@@ -330,6 +330,7 @@ impl SourceAdapter for CodexAdapter {
                                 is_ci_log: cls.is_ci_log,
                                 is_sleep_wait: cls.is_sleep_wait,
                                 git_commit_sha: None,
+                                program: cls.program,
                             });
                             tool_bindings.push((None, None));
                             unassigned_token_tools.push(idx);
@@ -815,6 +816,7 @@ mod tests {
                 &pricing,
                 &ctx,
                 &[Box::new(CodexAdapter) as Box<dyn SourceAdapter>],
+                None,
             )
             .unwrap();
             store

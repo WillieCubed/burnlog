@@ -4,12 +4,12 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use burnlog_adapters::{AdapterContext, run_indexer};
+use burnlog_adapters::{AdapterContext, run_indexer_with_rules};
 use burnlog_analytics::{QueryFilter, query_report};
 use burnlog_attribution::ManifestResolver;
 use burnlog_core::{
     BurnlogConfig, DevicesConfig, DiscoveryRoots, IndexStore, OutcomeRecord, ProjectsManifest,
-    TokenCounts, config_dir, now_ms,
+    RulesEngine, TokenCounts, config_dir, now_ms,
 };
 use burnlog_pricing::{PricingResolver, pricing_cache_path, update_pricing_cache};
 use burnlog_sync::{
@@ -26,11 +26,12 @@ pub(crate) fn run_refresh(cfg: &BurnlogConfig) -> Result<()> {
     let pricing = PricingResolver::load_default()?;
     let mut store = IndexStore::open(&cfg.index_path)?;
     let roots = DiscoveryRoots::from_env();
+    let rules = RulesEngine::load_default();
     let ctx = AdapterContext {
         device_id: cfg.device_id.clone(),
         local_home: burnlog_core::local_home(),
     };
-    let stats = run_indexer(&mut store, &roots, &pricing, &ctx)?;
+    let stats = run_indexer_with_rules(&mut store, &roots, &pricing, &ctx, &rules)?;
     println!(
         "indexed {} updated / {} discovered files ({} sessions, {} turns, {} tool calls) in {} ms",
         stats.files_updated,
@@ -40,6 +41,9 @@ pub(crate) fn run_refresh(cfg: &BurnlogConfig) -> Result<()> {
         stats.tool_calls_written,
         stats.elapsed_ms
     );
+    if let Some(notice) = rules.skipped_notice() {
+        eprintln!("{notice}");
+    }
     if stats.files_errored > 0 {
         eprintln!(
             "warning: {} file(s) failed to parse (see warnings above)",

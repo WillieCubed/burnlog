@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
-use burnlog_core::{IndexStore, mcp_category};
+use burnlog_core::{IndexStore, RulesEngine};
 use serde::Serialize;
 
 use crate::rollups::{QueryFilter, SqlTurnFilter, TOOL_CALL_JOIN};
@@ -12,6 +12,9 @@ use crate::shared::filtered_deduped_sessions;
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolCategoryRow {
     pub category: String,
+    pub rule_name: String,
+    pub is_user_rule: bool,
+    pub is_waste: bool,
     pub cost_usd: f64,
     pub share_pct: f64,
     pub calls: usize,
@@ -24,11 +27,22 @@ pub struct ToolCategoryRow {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct UnnamedProgramRow {
+    pub program: String,
+    pub cost_usd: f64,
+    pub share_pct: f64,
+    pub calls: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct TopToolCall {
     pub session_key: String,
     pub source: String,
     pub tool_name: String,
+    pub program: Option<String>,
     pub category: String,
+    pub rule_name: String,
+    pub is_user_rule: bool,
     pub cost_usd: f64,
     pub duration_sec: f64,
     pub output_kb: f64,
@@ -59,12 +73,16 @@ pub struct ToolsReport {
     pub ci_plus_build_usd: f64,
     pub ci_plus_build_share_pct: f64,
     pub categories: Vec<ToolCategoryRow>,
+    pub other_programs: Vec<UnnamedProgramRow>,
     pub top_calls: Vec<TopToolCall>,
     pub top_waste_sessions: Vec<WasteSessionRow>,
 }
 
 #[derive(Default)]
 struct CatAcc {
+    rule_name: String,
+    is_user_rule: bool,
+    is_waste: bool,
     cost: f64,
     calls: usize,
     errors: usize,
@@ -73,13 +91,22 @@ struct CatAcc {
     img_bytes: u64,
 }
 
-/// Analyze tool-call spend, errors, durations, payload sizes, and CI waste from SQLite.
+/// Analyze tool-call spend, errors, durations, payload sizes, and waste using default rules.
 pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsReport> {
+    query_tools_with_rules(store, filter, &RulesEngine::default())
+}
+
+/// Analyze tool-call spend, errors, durations, payload sizes, and waste through `rules`.
+pub fn query_tools_with_rules(
+    store: &IndexStore,
+    filter: &QueryFilter,
+    rules: &RulesEngine,
+) -> Result<ToolsReport> {
     let allowed_sessions: HashSet<String> = filtered_deduped_sessions(store, filter)?
         .into_iter()
         .map(|s| s.session_key)
         .collect();
-    let tf = SqlTurnFilter::from_query(filter);
+    let tf = SqlTurnFilter::from_query_in_tz(filter, rules.use_local_tz());
 
     // Load turn cost map and count tool calls per `(session_key, turn_id)` so each turn's
     // direct cost splits cleanly without double-counting multi-tool turns.
@@ -125,7 +152,7 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
     let mut tc_counts: HashMap<(String, String), usize> = HashMap::new();
     let c_sql = format!(
         "SELECT c.session_key, c.turn_id, c.tool_name, c.category, c.duration_ms,
-                c.output_bytes, c.image_bytes, c.is_error, c.is_ci_poll, c.is_ci_log, c.is_sleep_wait
+                c.output_bytes, c.image_bytes, c.is_error, c.is_ci_poll, c.is_ci_log, c.is_sleep_wait, c.program
          {TOOL_CALL_JOIN}
          {}",
         tf.where_clause(false)
@@ -143,6 +170,7 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
         is_ci_poll: bool,
         is_ci_log: bool,
         is_sleep_wait: bool,
+        program: Option<String>,
     }
     let mut calls = Vec::new();
     let c_rows = c_stmt.query_map(tf.params(), |r| {
@@ -158,6 +186,7 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
             is_ci_poll: r.get::<_, i32>(8)? != 0,
             is_ci_log: r.get::<_, i32>(9)? != 0,
             is_sleep_wait: r.get::<_, i32>(10)? != 0,
+            program: r.get(11)?,
         })
     })?;
     for row in c_rows {
@@ -178,6 +207,9 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
         total_cost += *cost;
         if !tc_counts.contains_key(&(sk.clone(), tid.clone())) {
             let acc = cats.entry("no_tool_turn".to_string()).or_default();
+            if acc.rule_name.is_empty() {
+                acc.rule_name = "builtin:no_tool_turn".to_string();
+            }
             acc.cost += *cost;
             acc.calls += 1;
         }
@@ -186,34 +218,51 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
     let mut sleep_wait_usd = 0.0f64;
     let mut error_usd = 0.0f64;
     let mut ci_calls = 0usize;
+    let mut other_programs_acc: HashMap<String, (f64, usize)> = HashMap::new();
     for tc in calls {
         let key = (tc.sk.clone(), tc.tid.clone());
         let (src, t_cost) = &turn_meta[&key];
         let denom = tc_counts[&key].max(1) as f64;
         let share = *t_cost / denom;
-        let eff_category = if tc.category == "mcp_tools" {
-            mcp_category(&tc.tool_name).unwrap_or_else(|| tc.category.clone())
-        } else {
-            tc.category.clone()
-        };
+        let stored_waste = tc.is_ci_poll || tc.is_ci_log || tc.is_sleep_wait;
+        let matched = rules.classify_call(
+            &tc.tool_name,
+            tc.program.as_deref(),
+            &tc.category,
+            stored_waste,
+        );
+        let eff_category = matched.category;
         let acc = cats.entry(eff_category.clone()).or_default();
+        if acc.rule_name.is_empty() {
+            acc.rule_name = matched.rule_name.clone();
+            acc.is_user_rule = matched.is_user_rule;
+            acc.is_waste = matched.is_waste;
+        }
         acc.cost += share;
         acc.calls += 1;
         if tc.is_error {
             acc.errors += 1;
             error_usd += share;
         }
-        if tc.is_sleep_wait {
+        if tc.is_sleep_wait || eff_category == "sleep_wait" {
             sleep_wait_usd += share;
         }
         if tc.is_ci_poll || tc.is_ci_log {
             ci_calls += 1;
         }
+        if eff_category == "other_shell"
+            && let Some(ref prog) = tc.program
+            && !prog.is_empty()
+        {
+            let p = other_programs_acc.entry(prog.clone()).or_default();
+            p.0 += share;
+            p.1 += 1;
+        }
         acc.dur_ms = acc.dur_ms.saturating_add(tc.dur_ms);
         acc.out_bytes = acc.out_bytes.saturating_add(tc.out_bytes);
         acc.img_bytes = acc.img_bytes.saturating_add(tc.img_bytes);
 
-        if tc.is_ci_poll || tc.is_ci_log || tc.is_sleep_wait {
+        if matched.is_waste || stored_waste {
             let w = waste_by_session
                 .entry(tc.sk.clone())
                 .or_insert_with(|| (src.clone(), 0.0, 0, 0));
@@ -230,7 +279,10 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
                 session_key: tc.sk,
                 source: src.clone(),
                 tool_name: tc.tool_name,
+                program: tc.program,
                 category: eff_category,
+                rule_name: matched.rule_name,
+                is_user_rule: matched.is_user_rule,
                 cost_usd: share,
                 duration_sec: tc.dur_ms as f64 / 1000.0,
                 output_kb: tc.out_bytes as f64 / 1000.0,
@@ -251,6 +303,9 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
         .into_iter()
         .map(|(category, a)| ToolCategoryRow {
             category,
+            rule_name: a.rule_name,
+            is_user_rule: a.is_user_rule,
+            is_waste: a.is_waste,
             cost_usd: a.cost,
             share_pct: a.cost / denom_cost * 100.0,
             calls: a.calls,
@@ -275,6 +330,22 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
             .partial_cmp(&a.cost_usd)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+
+    let mut other_programs: Vec<UnnamedProgramRow> = other_programs_acc
+        .into_iter()
+        .map(|(program, (cost_usd, calls))| UnnamedProgramRow {
+            program,
+            cost_usd,
+            share_pct: cost_usd / denom_cost * 100.0,
+            calls,
+        })
+        .collect();
+    other_programs.sort_by(|a, b| {
+        b.cost_usd
+            .partial_cmp(&a.cost_usd)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    other_programs.truncate(50);
 
     top_calls.sort_by(|a, b| {
         b.cost_usd
@@ -324,6 +395,7 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
         ci_plus_build_usd: ci_waste_usd + build_usd,
         ci_plus_build_share_pct: (ci_waste_usd + build_usd) / denom_cost * 100.0,
         categories,
+        other_programs,
         top_calls,
         top_waste_sessions,
     })
@@ -401,6 +473,7 @@ mod tests {
                 is_ci_log: false,
                 is_sleep_wait: false,
                 git_commit_sha: None,
+                program: None,
             };
 
         store

@@ -392,6 +392,8 @@ pub fn import_bundle_zstd(store: &mut IndexStore, bytes: &[u8]) -> Result<Import
                     is_ci_log,
                     is_sleep_wait,
                     git_commit_sha: None,
+                    // Program names stay out of sync bundles by default.
+                    program: None,
                 });
             }
         }
@@ -468,6 +470,7 @@ mod tests {
                 is_ci_log: false,
                 is_sleep_wait: false,
                 git_commit_sha: None,
+                program: None,
             }],
             ..Default::default()
         })
@@ -619,6 +622,7 @@ mod tests {
                 is_ci_log: false,
                 is_sleep_wait: false,
                 git_commit_sha: None,
+                program: None,
             }],
             ..Default::default()
         })

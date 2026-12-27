@@ -3,11 +3,12 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use burnlog_adapters::read_session_messages;
 use burnlog_analytics::{
-    ModelRow, cost_by_message, query_audit, query_bloat, query_blocks, query_hours, query_models,
-    query_report, query_roi, query_rollup, query_rollup_by_model, query_statusline, query_tools,
-    query_top,
+    ModelRow, cost_by_message, query_audit, query_bloat_with_rules, query_blocks,
+    query_hours_with_tz, query_labels, query_models, query_report, query_roi,
+    query_rollup_by_model_with_tz, query_rollup_with_tz, query_statusline_with_tz,
+    query_tools_with_rules, query_top,
 };
-use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, now_ms};
+use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, RulesEngine, now_ms};
 use burnlog_pricing::PricingResolver;
 use comfy_table::{CellAlignment, ContentArrangement, Table, presets::UTF8_BORDERS_ONLY};
 
@@ -44,7 +45,8 @@ pub(crate) fn run_statusline(cfg: &BurnlogConfig, format: OutputFormat) -> Resul
             return Ok(());
         }
     };
-    let snap = query_statusline(&store, now_ms())?;
+    let rules = RulesEngine::load_default();
+    let snap = query_statusline_with_tz(&store, now_ms(), rules.use_local_tz())?;
     match format {
         OutputFormat::Json => println!("{}", serde_json::to_string(&snap)?),
         OutputFormat::Csv => println!(
@@ -152,19 +154,27 @@ pub(crate) fn run_models(cfg: &BurnlogConfig, args: &FilterArgs) -> Result<()> {
 
 pub(crate) fn run_rollup(cfg: &BurnlogConfig, gran: &str, args: &RollupArgs) -> Result<()> {
     let pricing = PricingResolver::load_default()?;
+    let rules = RulesEngine::load_default();
     let store = open_and_maybe_refresh(cfg, &pricing, !args.filter.no_refresh)?;
-    let query = if args.breakdown {
-        query_rollup_by_model
+    let report = if args.breakdown {
+        query_rollup_by_model_with_tz(
+            &store,
+            gran,
+            &args.filter.to_filter(),
+            Some(&pricing),
+            args.plan.as_deref(),
+            rules.use_local_tz(),
+        )?
     } else {
-        query_rollup
+        query_rollup_with_tz(
+            &store,
+            gran,
+            &args.filter.to_filter(),
+            Some(&pricing),
+            args.plan.as_deref(),
+            rules.use_local_tz(),
+        )?
     };
-    let report = query(
-        &store,
-        gran,
-        &args.filter.to_filter(),
-        Some(&pricing),
-        args.plan.as_deref(),
-    )?;
     match args.filter.format {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
         OutputFormat::Csv if args.breakdown => {
@@ -321,7 +331,76 @@ pub(crate) fn run_report(
     filter: &FilterArgs,
 ) -> Result<()> {
     let pricing = PricingResolver::load_default()?;
+    let rules = RulesEngine::load_default();
     let store = open_and_maybe_refresh(cfg, &pricing, !filter.no_refresh)?;
+    if level.eq_ignore_ascii_case("label") || level.eq_ignore_ascii_case("labels") {
+        let rep = query_labels(&store, &rules, &filter.to_filter())?;
+        match filter.format {
+            OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
+            OutputFormat::Csv => {
+                println!(
+                    "label,is_user_label,sessions,turns,tokens,messages,active_hours,spend_usd,context_cost_usd,share_pct"
+                );
+                for r in &rep.rows {
+                    println!(
+                        "{},{},{},{},{},{},{:.2},{:.6},{:.6},{:.2}",
+                        csv_escape(&r.label),
+                        r.is_user_label,
+                        r.sessions,
+                        r.turns,
+                        r.tokens,
+                        r.messages,
+                        r.active_hours,
+                        r.spend_usd,
+                        r.context_cost_usd,
+                        r.share_pct
+                    );
+                }
+            }
+            OutputFormat::Table => {
+                let mut table = Table::new();
+                table.load_preset(UTF8_BORDERS_ONLY);
+                table.set_content_arrangement(ContentArrangement::Dynamic);
+                table.set_header(vec![
+                    "Label / Folder",
+                    "Sessions",
+                    "Active hrs",
+                    "Messages",
+                    "Context",
+                    "Spend",
+                    "Share",
+                ]);
+                for r in &rep.rows {
+                    table.add_row(vec![
+                        r.label.clone(),
+                        r.sessions.to_string(),
+                        format!("{:.1}", r.active_hours),
+                        r.messages.to_string(),
+                        format!("${:.2}", r.context_cost_usd),
+                        format!("${:.2}", r.spend_usd),
+                        format!("{:.1}%", r.share_pct),
+                    ]);
+                }
+                println!("{table}");
+                println!(
+                    "Total: ${:.2} | {} sessions | {:.1} active hrs | {} messages{}",
+                    rep.total_cost_usd,
+                    rep.total_sessions,
+                    rep.total_active_hours,
+                    rep.total_messages,
+                    if rep.overlapping {
+                        " (labels overlap; each session counted once in total)"
+                    } else {
+                        ""
+                    }
+                );
+                if let Some(notice) = rep.skipped_notice {
+                    eprintln!("{notice}");
+                }
+            }
+        }
+        return Ok(());
+    }
     let resolver = load_resolver(manifest)?;
     let rep = query_report(&store, &resolver, level, &filter.to_filter())?;
     match filter.format {
@@ -501,10 +580,16 @@ fn one_line(text: &str, max: usize) -> String {
     }
 }
 
-pub(crate) fn run_hours(cfg: &BurnlogConfig, gap_minutes: i64, filter: &FilterArgs) -> Result<()> {
+pub(crate) fn run_hours(
+    cfg: &BurnlogConfig,
+    gap_minutes: Option<i64>,
+    filter: &FilterArgs,
+) -> Result<()> {
     let pricing = PricingResolver::load_default()?;
+    let rules = RulesEngine::load_default();
+    let eff_gap = gap_minutes.unwrap_or_else(|| rules.idle_minutes());
     let store = open_and_maybe_refresh(cfg, &pricing, !filter.no_refresh)?;
-    let rep = query_hours(&store, &filter.to_filter(), gap_minutes)?;
+    let rep = query_hours_with_tz(&store, &filter.to_filter(), eff_gap, rules.use_local_tz())?;
     match filter.format {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
         OutputFormat::Csv => {
@@ -546,10 +631,52 @@ pub(crate) fn run_hours(cfg: &BurnlogConfig, gap_minutes: i64, filter: &FilterAr
     Ok(())
 }
 
-pub(crate) fn run_tools(cfg: &BurnlogConfig, args: &FilterArgs) -> Result<()> {
+pub(crate) fn run_tools(cfg: &BurnlogConfig, other: bool, args: &FilterArgs) -> Result<()> {
     let pricing = PricingResolver::load_default()?;
+    let rules = RulesEngine::load_default();
     let store = open_and_maybe_refresh(cfg, &pricing, !args.no_refresh)?;
-    let rep = query_tools(&store, &args.to_filter())?;
+    let rep = query_tools_with_rules(&store, &args.to_filter(), &rules)?;
+    if other {
+        match args.format {
+            OutputFormat::Json => {
+                println!("{}", serde_json::to_string_pretty(&rep.other_programs)?)
+            }
+            OutputFormat::Csv => {
+                println!("program,cost_usd,share_pct,calls");
+                for p in &rep.other_programs {
+                    println!(
+                        "{},{:.4},{:.2},{}",
+                        csv_escape(&p.program),
+                        p.cost_usd,
+                        p.share_pct,
+                        p.calls
+                    );
+                }
+            }
+            OutputFormat::Table => {
+                if rep.other_programs.is_empty() {
+                    println!(
+                        "no unnamed shell programs recorded yet (run `burnlog refresh` first)"
+                    );
+                } else {
+                    let mut table = Table::new();
+                    table.load_preset(UTF8_BORDERS_ONLY);
+                    table.set_content_arrangement(ContentArrangement::Dynamic);
+                    table.set_header(vec!["Program", "Cost", "Share", "Calls"]);
+                    for p in &rep.other_programs {
+                        table.add_row(vec![
+                            p.program.clone(),
+                            format!("${:.2}", p.cost_usd),
+                            format!("{:.1}%", p.share_pct),
+                            p.calls.to_string(),
+                        ]);
+                    }
+                    println!("{table}");
+                }
+            }
+        }
+        return Ok(());
+    }
     match args.format {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
         OutputFormat::Csv => {
@@ -610,8 +737,9 @@ pub(crate) fn run_tools(cfg: &BurnlogConfig, args: &FilterArgs) -> Result<()> {
 
 pub(crate) fn run_bloat(cfg: &BurnlogConfig, limit: usize, filter: &FilterArgs) -> Result<()> {
     let pricing = PricingResolver::load_default()?;
+    let rules = RulesEngine::load_default();
     let store = open_and_maybe_refresh(cfg, &pricing, !filter.no_refresh)?;
-    let rep = query_bloat(&store, &pricing, &filter.to_filter(), limit)?;
+    let rep = query_bloat_with_rules(&store, &pricing, &filter.to_filter(), limit, &rules)?;
     match filter.format {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&rep)?),
         OutputFormat::Csv => {

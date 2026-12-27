@@ -41,7 +41,7 @@ fn main() -> Result<()> {
             gap_minutes,
             filter,
         } => commands::analytics::run_hours(&cfg, gap_minutes, &filter),
-        Commands::Tools(args) => commands::analytics::run_tools(&cfg, &args),
+        Commands::Tools { other, filter } => commands::analytics::run_tools(&cfg, other, &filter),
         Commands::Bloat { limit, filter } => commands::analytics::run_bloat(&cfg, limit, &filter),
         Commands::Roi {
             with_prs,
@@ -67,5 +67,15 @@ fn main() -> Result<()> {
         Commands::Pricing { action } => commands::ops::run_pricing(&cfg, action),
         Commands::Outcome { action } => commands::ops::run_outcome(&cfg, action),
         Commands::Import { format, path } => commands::ops::run_import(&cfg, format, &path),
+        Commands::Rules { action } => commands::rules::run_rules(&cfg, action),
+        Commands::Label {
+            name,
+            folders,
+            titles,
+            sessions,
+            list,
+            remove,
+            file,
+        } => commands::rules::run_label(name, folders, titles, sessions, list, remove, file),
     }
 }

@@ -143,6 +143,9 @@ pub struct ToolCallRecord {
     pub is_ci_log: bool,
     pub is_sleep_wait: bool,
     pub git_commit_sha: Option<String>,
+    /// Extracted program name (and subcommand for allowlisted CLIs); never arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
 }
 
 /// Sync peer checkpoint stored in `sync_peers`.

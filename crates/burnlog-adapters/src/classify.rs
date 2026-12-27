@@ -48,6 +48,7 @@ pub struct ToolClass {
     pub is_ci_poll: bool,
     pub is_ci_log: bool,
     pub is_sleep_wait: bool,
+    pub program: Option<String>,
 }
 
 impl ToolClass {
@@ -57,6 +58,7 @@ impl ToolClass {
             is_ci_poll: false,
             is_ci_log: false,
             is_sleep_wait: false,
+            program: None,
         }
     }
 
@@ -66,14 +68,174 @@ impl ToolClass {
             is_ci_poll: false,
             is_ci_log: false,
             is_sleep_wait: false,
+            program: None,
         }
+    }
+
+    fn with_program(mut self, program: Option<String>) -> Self {
+        self.program = program;
+        self
     }
 }
 
-/// Classify a shell command string into a single durable category.
+const MULTI_SUBCOMMAND_PROGRAMS: &[&str] = &[
+    "git",
+    "gh",
+    "cargo",
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+    "docker",
+    "kubectl",
+    "brew",
+    "swift",
+    "go",
+    "uv",
+    "pip",
+    "rustup",
+    "xcrun",
+    "adb",
+    "terraform",
+    "helm",
+    "systemctl",
+    "launchctl",
+    "burnlog",
+];
+
+fn is_valid_subcommand_token(tok: &str) -> bool {
+    !tok.is_empty()
+        && !tok.starts_with('-')
+        && !tok.contains('/')
+        && !tok.contains('=')
+        && !tok.contains(':')
+        && tok
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn is_env_assignment(tok: &str) -> bool {
+    let Some((key, _val)) = tok.split_once('=') else {
+        return false;
+    };
+    !key.is_empty()
+        && key.chars().enumerate().all(|(i, c)| {
+            (i == 0 && (c.is_ascii_alphabetic() || c == '_'))
+                || (i > 0 && (c.is_ascii_alphanumeric() || c == '_'))
+        })
+}
+
+fn basename_lower(tok: &str) -> Option<String> {
+    let cleaned = tok.trim_matches(|c| c == '"' || c == '\'');
+    if cleaned.is_empty() || cleaned.contains('=') {
+        return None;
+    }
+    let base = cleaned
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(cleaned)
+        .trim()
+        .to_ascii_lowercase();
+    if base.is_empty()
+        || !base
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+    {
+        return None;
+    }
+    Some(base)
+}
+
+/// Extract the program name (and allowlisted subcommand) from a shell command line.
+/// Never returns arguments, flags, paths, URLs, or environment variable values.
+pub fn extract_program(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = tokens[i];
+        if tok == "&&" || tok == "||" || tok == ";" || tok == "|" {
+            return None;
+        }
+        if is_env_assignment(tok) {
+            i += 1;
+            continue;
+        }
+        match tok {
+            "env" | "sudo" | "time" | "nice" | "command" | "nohup" => {
+                i += 1;
+                // Skip simple wrapper options like `-u user` or `-n 10` or `-p`.
+                while i < tokens.len() && tokens[i].starts_with('-') {
+                    let flag = tokens[i];
+                    i += 1;
+                    if matches!(flag, "-u" | "-g" | "-n" | "-C" | "-S") && i < tokens.len() {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            "timeout" => {
+                i += 1;
+                while i < tokens.len() && tokens[i].starts_with('-') {
+                    i += 1;
+                }
+                if i < tokens.len() {
+                    // Skip the duration argument.
+                    i += 1;
+                }
+                continue;
+            }
+            // Skip common shell compound prefixes so we still find the real executable if trivial.
+            _ => break,
+        }
+    }
+    let raw_prog = tokens.get(i).copied()?;
+    let prog = basename_lower(raw_prog)?;
+    i += 1;
+
+    if !MULTI_SUBCOMMAND_PROGRAMS.contains(&prog.as_str()) {
+        return Some(prog);
+    }
+
+    // For multi-subcommand CLIs, skip leading flags that don't take values? Stop on flags with
+    // potential paths/values so we never accidentally capture an argument.
+    let mut sub1: Option<String> = None;
+    if let Some(tok) = tokens.get(i) {
+        let low = tok
+            .trim_matches(|c| c == '"' || c == '\'')
+            .to_ascii_lowercase();
+        if is_valid_subcommand_token(&low) {
+            sub1 = Some(low);
+            i += 1;
+        }
+    }
+    let Some(s1) = sub1 else {
+        return Some(prog);
+    };
+
+    let wants_sub2 = matches!(
+        (prog.as_str(), s1.as_str()),
+        ("gh", "run" | "pr") | ("docker", "compose")
+    );
+    if wants_sub2 && let Some(tok) = tokens.get(i) {
+        let low = tok
+            .trim_matches(|c| c == '"' || c == '\'')
+            .to_ascii_lowercase();
+        if is_valid_subcommand_token(&low) {
+            return Some(format!("{prog} {s1} {low}"));
+        }
+    }
+    Some(format!("{prog} {s1}"))
+}
+
+/// Classify a shell command string into a single durable category and extracted program name.
 pub fn classify_bash(cmd: &str) -> ToolClass {
+    let program = extract_program(cmd);
     if cmd.is_empty() {
-        return ToolClass::new("other_shell");
+        return ToolClass::new("other_shell").with_program(program);
     }
     if CI_POLL_RE.is_match(cmd) {
         return ToolClass {
@@ -81,6 +243,7 @@ pub fn classify_bash(cmd: &str) -> ToolClass {
             is_ci_poll: true,
             is_ci_log: false,
             is_sleep_wait: false,
+            program,
         };
     }
     if CI_LOG_RE.is_match(cmd) {
@@ -89,6 +252,7 @@ pub fn classify_bash(cmd: &str) -> ToolClass {
             is_ci_poll: false,
             is_ci_log: true,
             is_sleep_wait: false,
+            program,
         };
     }
     // `gh run view <id>` without `--log` polls run status.
@@ -99,10 +263,11 @@ pub fn classify_bash(cmd: &str) -> ToolClass {
             is_ci_poll: true,
             is_ci_log: false,
             is_sleep_wait: false,
+            program,
         };
     }
     if BUILD_TEST_RE.is_match(cmd) {
-        return ToolClass::new("build_and_test");
+        return ToolClass::new("build_and_test").with_program(program);
     }
     if SLEEP_RE.is_match(cmd) {
         return ToolClass {
@@ -110,15 +275,16 @@ pub fn classify_bash(cmd: &str) -> ToolClass {
             is_ci_poll: false,
             is_ci_log: false,
             is_sleep_wait: true,
+            program,
         };
     }
     if GIT_PR_RE.is_match(cmd) {
-        return ToolClass::new("git_and_pr");
+        return ToolClass::new("git_and_pr").with_program(program);
     }
     if FILE_SHELL_RE.is_match(cmd) {
-        return ToolClass::new("file_read_search");
+        return ToolClass::new("file_read_search").with_program(program);
     }
-    ToolClass::new("other_shell")
+    ToolClass::new("other_shell").with_program(program)
 }
 
 /// Classify a Claude Code tool call using only its name and structured input.
@@ -395,6 +561,44 @@ mod tests {
             classify_codex_tool("mcp__mail__send", "").category,
             "mcp:mail"
         );
+    }
+
+    #[test]
+    fn extracts_program_names_and_drops_arguments_and_secrets() {
+        assert_eq!(
+            extract_program("pandoc draft.md -o out.pdf").as_deref(),
+            Some("pandoc")
+        );
+        assert_eq!(
+            extract_program("/usr/local/bin/typst compile secret.typ").as_deref(),
+            Some("typst")
+        );
+        assert_eq!(
+            extract_program("TOKEN=abc123 env sudo -u root git commit -m 'secret message'")
+                .as_deref(),
+            Some("git commit")
+        );
+        assert_eq!(
+            extract_program("timeout 30 gh run watch 999999").as_deref(),
+            Some("gh run watch")
+        );
+        assert_eq!(
+            extract_program("docker compose up -d").as_deref(),
+            Some("docker compose up")
+        );
+        assert_eq!(
+            extract_program("./gradlew :app:testDebug").as_deref(),
+            Some("gradlew")
+        );
+        assert_eq!(
+            extract_program("cargo test --workspace").as_deref(),
+            Some("cargo test")
+        );
+        assert_eq!(
+            extract_program("curl https://example.com/private?token=xyz").as_deref(),
+            Some("curl")
+        );
+        assert_eq!(extract_program("   "), None);
     }
 
     #[test]

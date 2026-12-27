@@ -1,12 +1,13 @@
 pub(crate) mod analytics;
 pub(crate) mod ops;
+pub(crate) mod rules;
 
 use std::path::PathBuf;
 
 use anyhow::Result;
-use burnlog_adapters::{AdapterContext, run_indexer};
+use burnlog_adapters::{AdapterContext, run_indexer_with_rules};
 use burnlog_attribution::ManifestResolver;
-use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, ProjectsManifest};
+use burnlog_core::{BurnlogConfig, DiscoveryRoots, IndexStore, ProjectsManifest, RulesEngine};
 use burnlog_pricing::PricingResolver;
 
 pub(crate) fn open_and_maybe_refresh(
@@ -17,11 +18,12 @@ pub(crate) fn open_and_maybe_refresh(
     let mut store = IndexStore::open(&cfg.index_path)?;
     if refresh {
         let roots = DiscoveryRoots::from_env();
+        let rules = RulesEngine::load_default();
         let ctx = AdapterContext {
             device_id: cfg.device_id.clone(),
             local_home: burnlog_core::local_home(),
         };
-        let stats = run_indexer(&mut store, &roots, pricing, &ctx)?;
+        let stats = run_indexer_with_rules(&mut store, &roots, pricing, &ctx, &rules)?;
         if stats.files_errored > 0 {
             eprintln!(
                 "warning: {} file(s) failed to parse during refresh",

@@ -15,7 +15,7 @@ use burnlog_pricing::PricingResolver;
 use crate::classify::{active_duration_ms, classify_bash, normalize_model, parse_timestamp_ms};
 use crate::{AdapterContext, SourceAdapter, SourceTarget, check_file_cursor, open_buffered_reader};
 
-pub const PARSER_VERSION: u32 = 2;
+pub const PARSER_VERSION: u32 = 3;
 
 pub struct CopilotAdapter;
 
@@ -189,6 +189,7 @@ impl SourceAdapter for CopilotAdapter {
                             is_ci_log: cls.is_ci_log,
                             is_sleep_wait: cls.is_sleep_wait,
                             git_commit_sha: None,
+                            program: cls.program,
                         });
                         tool_models.push(active_model.clone());
                     }

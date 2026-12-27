@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
-use burnlog_core::{IndexStore, SessionRecord, TokenCounts};
+use burnlog_core::{IndexStore, RulesEngine, SessionRecord, TokenCounts};
 use burnlog_pricing::PricingResolver;
-use chrono::{DateTime, Datelike, Timelike};
+use chrono::{DateTime, Datelike, Local, Timelike};
 use serde::Serialize;
 
 use crate::cache::{CacheAccumulator, CacheEfficiency};
@@ -122,6 +122,7 @@ struct ToolLite {
     tid: String,
     tool_name: String,
     category: String,
+    program: Option<String>,
     is_error: bool,
     is_ci_poll: bool,
     is_ci_log: bool,
@@ -134,12 +135,23 @@ pub fn query_insights(
     pricing: &PricingResolver,
     filter: &QueryFilter,
 ) -> Result<InsightsReport> {
+    query_insights_with_rules(store, pricing, filter, &RulesEngine::default())
+}
+
+/// Compute all insights metrics honoring timezone and category rules from `rules`.
+pub fn query_insights_with_rules(
+    store: &IndexStore,
+    pricing: &PricingResolver,
+    filter: &QueryFilter,
+    rules: &RulesEngine,
+) -> Result<InsightsReport> {
+    let use_local_tz = rules.use_local_tz();
     let sessions = filtered_deduped_sessions(store, filter)?;
     let sess_by_key: HashMap<String, &SessionRecord> = sessions
         .iter()
         .map(|s| (s.session_key.clone(), s))
         .collect();
-    let tf = SqlTurnFilter::from_query(filter);
+    let tf = SqlTurnFilter::from_query_in_tz(filter, use_local_tz);
 
     let t_sql = format!(
         "SELECT t.session_key, t.turn_id, s.source, t.model, t.timestamp_ms,
@@ -264,8 +276,18 @@ pub fn query_insights(
                 .or_default()
                 .push(ts_ms / 60_000);
             if let Some(dt) = DateTime::from_timestamp_millis(ts_ms) {
-                let wd = dt.weekday().num_days_from_monday() as usize;
-                let hr = dt.hour() as usize;
+                let (wd, hr) = if use_local_tz {
+                    let ldt = dt.with_timezone(&Local);
+                    (
+                        ldt.weekday().num_days_from_monday() as usize,
+                        ldt.hour() as usize,
+                    )
+                } else {
+                    (
+                        dt.weekday().num_days_from_monday() as usize,
+                        dt.hour() as usize,
+                    )
+                };
                 let idx = wd * 24 + hr;
                 heatmap_cost[idx] += cost_usd;
                 heatmap_turns[idx] += 1;
@@ -311,7 +333,7 @@ pub fn query_insights(
 
     // Scan tool calls for waste breakdown and work-mode signals.
     let c_sql = format!(
-        "SELECT c.session_key, c.turn_id, c.tool_name, c.category,
+        "SELECT c.session_key, c.turn_id, c.tool_name, c.category, c.program,
                 c.is_error, c.is_ci_poll, c.is_ci_log, c.is_sleep_wait
          {TOOL_CALL_JOIN}
          {}
@@ -328,10 +350,11 @@ pub fn query_insights(
             tid: r.get(1)?,
             tool_name: r.get(2)?,
             category: r.get(3)?,
-            is_error: r.get::<_, i32>(4)? != 0,
-            is_ci_poll: r.get::<_, i32>(5)? != 0,
-            is_ci_log: r.get::<_, i32>(6)? != 0,
-            is_sleep_wait: r.get::<_, i32>(7)? != 0,
+            program: r.get(4)?,
+            is_error: r.get::<_, i32>(5)? != 0,
+            is_ci_poll: r.get::<_, i32>(6)? != 0,
+            is_ci_log: r.get::<_, i32>(7)? != 0,
+            is_sleep_wait: r.get::<_, i32>(8)? != 0,
         })
     })? {
         let tc = row?;
@@ -352,6 +375,13 @@ pub fn query_insights(
     for tc in &calls {
         let key = (tc.sk.clone(), tc.tid.clone());
         let share = kept_turns[&key] / tc_counts[&key].max(1) as f64;
+        let stored_waste = tc.is_ci_poll || tc.is_ci_log || tc.is_sleep_wait;
+        let matched = rules.classify_call(
+            &tc.tool_name,
+            tc.program.as_deref(),
+            &tc.category,
+            stored_waste,
+        );
         if tc.is_error {
             waste.error_calls += 1;
             waste.error_cost_usd += share;
@@ -363,7 +393,7 @@ pub fn query_insights(
         } else {
             err_streak.insert(tc.sk.clone(), 0);
         }
-        if tc.is_sleep_wait {
+        if tc.is_sleep_wait || matched.category == "sleep_wait" {
             waste.sleep_wait_calls += 1;
             waste.sleep_wait_cost_usd += share;
         }
@@ -375,7 +405,7 @@ pub fn query_insights(
             waste.ci_log_calls += 1;
             waste.ci_log_cost_usd += share;
         }
-        if tc.is_error || tc.is_sleep_wait || tc.is_ci_poll || tc.is_ci_log {
+        if tc.is_error || stored_waste || matched.is_waste {
             waste.total_waste_cost_usd += share;
         }
     }
@@ -789,6 +819,7 @@ mod tests {
                         is_ci_log: false,
                         is_sleep_wait: false,
                         git_commit_sha: None,
+                        program: None,
                     },
                     ToolCallRecord {
                         session_key: "dev-a:claude:main".into(),
@@ -807,6 +838,7 @@ mod tests {
                         is_ci_log: false,
                         is_sleep_wait: false,
                         git_commit_sha: None,
+                        program: None,
                     },
                     ToolCallRecord {
                         session_key: "dev-a:claude:main".into(),
@@ -825,6 +857,7 @@ mod tests {
                         is_ci_log: false,
                         is_sleep_wait: false,
                         git_commit_sha: None,
+                        program: None,
                     },
                     ToolCallRecord {
                         session_key: "dev-a:claude:main".into(),
@@ -843,6 +876,7 @@ mod tests {
                         is_ci_log: false,
                         is_sleep_wait: true,
                         git_commit_sha: None,
+                        program: None,
                     },
                     ToolCallRecord {
                         session_key: "dev-b:claude:sub".into(),
@@ -861,6 +895,7 @@ mod tests {
                         is_ci_log: true,
                         is_sleep_wait: false,
                         git_commit_sha: None,
+                        program: None,
                     },
                 ],
                 ..Default::default()

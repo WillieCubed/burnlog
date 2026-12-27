@@ -270,7 +270,7 @@ impl IndexStore {
         let mut stmt = self.conn.prepare_cached(
             "SELECT session_key, turn_id, call_id, tool_name, category, timestamp_ms,
                     duration_ms, input_bytes, output_bytes, image_bytes, est_injected_tokens,
-                    is_error, is_ci_poll, is_ci_log, is_sleep_wait, git_commit_sha
+                    is_error, is_ci_poll, is_ci_log, is_sleep_wait, git_commit_sha, program
              FROM tool_calls WHERE session_key = ?1 ORDER BY timestamp_ms ASC, call_id ASC",
         )?;
         let rows = stmt.query_map(params![session_key], |row| {
@@ -291,6 +291,7 @@ impl IndexStore {
                 is_ci_log: row.get::<_, i32>(13)? != 0,
                 is_sleep_wait: row.get::<_, i32>(14)? != 0,
                 git_commit_sha: row.get(15)?,
+                program: row.get(16)?,
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
