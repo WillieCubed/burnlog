@@ -23,6 +23,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   mcp_tools: "MCP tools",
   subagent_and_skill: "Subagents & skills",
   web_fetch: "Web fetch",
+  web_research: "Web research",
   other_tool: "Other tools",
 };
 
@@ -34,6 +35,10 @@ export function formatAgent(source: string): string {
 export function formatCategory(category: string): string {
   const key = category.trim().toLowerCase();
   if (CATEGORY_LABELS[key]) return CATEGORY_LABELS[key];
+  if (key.startsWith("mcp:")) {
+    const server = category.slice(4).trim();
+    return server ? `MCP: ${server}` : "MCP tools";
+  }
   const spaced = category.replace(/_/g, " ").trim();
   return spaced ? spaced[0].toUpperCase() + spaced.slice(1) : category;
 }

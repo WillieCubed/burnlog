@@ -225,3 +225,9 @@ export const IconArrowLeft = (p: IconProps) => (
     <path d="m12 19-7-7 7-7" />
   </Svg>
 );
+
+export const IconMessageSquare = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+  </Svg>
+);

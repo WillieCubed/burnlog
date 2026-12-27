@@ -1,7 +1,9 @@
 //! Deterministic tool-call categorization, timestamp parsing, and active-duration helpers.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
+use burnlog_core::mcp_category;
 use chrono::{DateTime, NaiveDateTime};
 use regex::Regex;
 
@@ -13,10 +15,8 @@ static CI_POLL_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static CI_LOG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)(?:\bgh\s+run\s+view\b[^\n]*--log|\bgh\s+api\b[^\n]*/logs\b|\b(?:cat|head|tail|grep|rg|less|sed|awk)\b[^\n]*\.log\b|\bdocker\s+(?:logs|compose\s+logs)\b|\badb\s+logcat\b|\bxcrun\s+simctl\s+spawn\b[^\n]*log\b)",
-    )
-    .expect("valid CI_LOG_RE")
+    Regex::new(r"(?i)(?:\bgh\s+run\s+view\b[^\n]*--log|\bgh\s+api\b[^\n]*/logs\b)")
+        .expect("valid CI_LOG_RE")
 });
 
 static BUILD_TEST_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -42,9 +42,9 @@ static FILE_SHELL_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Categorized tool flags stored directly on `tool_calls`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ToolClass {
-    pub category: &'static str,
+    pub category: Cow<'static, str>,
     pub is_ci_poll: bool,
     pub is_ci_log: bool,
     pub is_sleep_wait: bool,
@@ -53,7 +53,16 @@ pub struct ToolClass {
 impl ToolClass {
     pub const fn new(category: &'static str) -> Self {
         Self {
-            category,
+            category: Cow::Borrowed(category),
+            is_ci_poll: false,
+            is_ci_log: false,
+            is_sleep_wait: false,
+        }
+    }
+
+    pub fn owned(category: String) -> Self {
+        Self {
+            category: Cow::Owned(category),
             is_ci_poll: false,
             is_ci_log: false,
             is_sleep_wait: false,
@@ -68,7 +77,7 @@ pub fn classify_bash(cmd: &str) -> ToolClass {
     }
     if CI_POLL_RE.is_match(cmd) {
         return ToolClass {
-            category: "ci_polling",
+            category: Cow::Borrowed("ci_polling"),
             is_ci_poll: true,
             is_ci_log: false,
             is_sleep_wait: false,
@@ -76,7 +85,7 @@ pub fn classify_bash(cmd: &str) -> ToolClass {
     }
     if CI_LOG_RE.is_match(cmd) {
         return ToolClass {
-            category: "ci_log_reading",
+            category: Cow::Borrowed("ci_log_reading"),
             is_ci_poll: false,
             is_ci_log: true,
             is_sleep_wait: false,
@@ -86,7 +95,7 @@ pub fn classify_bash(cmd: &str) -> ToolClass {
     let low = cmd.to_ascii_lowercase();
     if low.contains("gh run view") && !low.contains("--log") {
         return ToolClass {
-            category: "ci_polling",
+            category: Cow::Borrowed("ci_polling"),
             is_ci_poll: true,
             is_ci_log: false,
             is_sleep_wait: false,
@@ -97,7 +106,7 @@ pub fn classify_bash(cmd: &str) -> ToolClass {
     }
     if SLEEP_RE.is_match(cmd) {
         return ToolClass {
-            category: "sleep_wait",
+            category: Cow::Borrowed("sleep_wait"),
             is_ci_poll: false,
             is_ci_log: false,
             is_sleep_wait: true,
@@ -122,14 +131,15 @@ pub fn classify_claude_tool(name: &str, input: Option<&serde_json::Value>) -> To
                 .unwrap_or("");
             classify_bash(cmd)
         }
-        "Read" | "Glob" | "Grep" | "LS" | "WebFetch" | "WebSearch" => {
-            ToolClass::new("file_read_search")
-        }
+        "Read" | "Glob" | "Grep" | "LS" => ToolClass::new("file_read_search"),
+        "WebFetch" | "WebSearch" => ToolClass::new("web_research"),
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => ToolClass::new("file_edit_write"),
         "Task" | "Agent" | "Skill" | "TaskOutput" | "TaskStop" => {
             ToolClass::new("subagent_and_skill")
         }
-        n if n.starts_with("mcp__") => ToolClass::new("mcp_tools"),
+        n if n.starts_with("mcp__") => mcp_category(n)
+            .map(ToolClass::owned)
+            .unwrap_or_else(|| ToolClass::new("mcp_tools")),
         _ => ToolClass::new("other_tool"),
     }
 }
@@ -170,7 +180,11 @@ pub fn classify_codex_tool(name: &str, raw_input: &str) -> ToolClass {
             ToolClass::new("subagent_and_skill")
         }
         "view_image" => ToolClass::new("images_and_screenshots"),
+        "web_search" | "web_fetch" | "search_web" | "fetch_url" => ToolClass::new("web_research"),
         "read_file" | "search" => ToolClass::new("file_read_search"),
+        n if n.starts_with("mcp__") => mcp_category(n)
+            .map(ToolClass::owned)
+            .unwrap_or_else(|| ToolClass::new("mcp_tools")),
         _ => ToolClass::new("other_tool"),
     }
 }
@@ -340,13 +354,47 @@ mod tests {
         assert!(classify_bash("gh pr checks 42").is_ci_poll);
         assert!(classify_bash("gh run view 99").is_ci_poll);
         assert!(classify_bash("gh run view 99 --log-failed").is_ci_log);
-        assert!(classify_bash("tail -n 200 build.log").is_ci_log);
+        assert!(classify_bash("gh api repos/org-a/repo-a/actions/jobs/1/logs").is_ci_log);
+        assert!(!classify_bash("tail -n 200 build.log").is_ci_log);
+        assert_eq!(
+            classify_bash("tail -n 200 build.log").category,
+            "file_read_search"
+        );
+        assert!(!classify_bash("docker logs app").is_ci_log);
         assert!(classify_bash("sleep 30").is_sleep_wait);
         assert_eq!(
             classify_bash("cargo test --workspace").category,
             "build_and_test"
         );
         assert_eq!(classify_bash("git status -sb").category, "git_and_pr");
+    }
+
+    #[test]
+    fn classifies_web_research_and_mcp_servers() {
+        assert_eq!(
+            classify_claude_tool("WebSearch", None).category,
+            "web_research"
+        );
+        assert_eq!(
+            classify_claude_tool("WebFetch", None).category,
+            "web_research"
+        );
+        assert_eq!(
+            classify_codex_tool("web_search", "").category,
+            "web_research"
+        );
+        assert_eq!(
+            classify_codex_tool("fetch_url", "").category,
+            "web_research"
+        );
+        assert_eq!(
+            classify_claude_tool("mcp__docs__get_page", None).category,
+            "mcp:docs"
+        );
+        assert_eq!(
+            classify_codex_tool("mcp__mail__send", "").category,
+            "mcp:mail"
+        );
     }
 
     #[test]

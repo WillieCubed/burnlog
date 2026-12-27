@@ -26,6 +26,8 @@ describe("formatCategory", () => {
     expect(formatCategory("file_read_search")).toBe("File reads & search");
     expect(formatCategory("ci_polling")).toBe("CI polling");
     expect(formatCategory("mcp_tools")).toBe("MCP tools");
+    expect(formatCategory("web_research")).toBe("Web research");
+    expect(formatCategory("mcp:docs")).toBe("MCP: docs");
   });
 
   it("humanizes unknown snake_case categories", () => {

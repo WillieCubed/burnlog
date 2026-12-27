@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
-use burnlog_core::{IndexStore, TokenCounts};
+use burnlog_core::{IndexStore, TokenCounts, mcp_category};
 use burnlog_pricing::PricingResolver;
 use serde::Serialize;
 
@@ -128,20 +128,27 @@ pub fn query_bloat(
 
     let mut tools_by_sess: HashMap<String, HashMap<String, Vec<ToolLite>>> = HashMap::new();
     let c_sql = format!(
-        "SELECT c.session_key, c.turn_id, c.category, c.output_bytes + c.image_bytes, c.est_injected_tokens
+        "SELECT c.session_key, c.turn_id, c.tool_name, c.category, c.output_bytes + c.image_bytes, c.est_injected_tokens
          {TOOL_CALL_JOIN}
          {}",
         tf.where_clause(false)
     );
     let mut c_stmt = store.conn().prepare(&c_sql)?;
     for row in c_stmt.query_map(tf.params(), |r| {
+        let tool_name: String = r.get(2)?;
+        let raw_cat: String = r.get(3)?;
+        let category = if raw_cat == "mcp_tools" {
+            mcp_category(&tool_name).unwrap_or(raw_cat)
+        } else {
+            raw_cat
+        };
         Ok((
             r.get::<_, String>(0)?,
             ToolLite {
                 turn_id: r.get(1)?,
-                category: r.get(2)?,
-                payload_bytes: r.get::<_, i64>(3)?.max(0) as u64,
-                est_tokens: r.get::<_, i64>(4)?.max(0) as u64,
+                category,
+                payload_bytes: r.get::<_, i64>(4)?.max(0) as u64,
+                est_tokens: r.get::<_, i64>(5)?.max(0) as u64,
             },
         ))
     })? {

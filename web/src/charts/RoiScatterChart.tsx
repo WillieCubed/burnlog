@@ -17,17 +17,19 @@ export interface ScatterRow {
   is_git_repo: boolean;
   spend_usd: number;
   active_hours: number;
+  messages?: number;
   commits: number;
   merged_prs: number;
   deliverables?: number;
   cost_per_commit: number | null;
   cost_per_merged_pr: number | null;
   cost_per_hour: number | null;
+  cost_per_message?: number | null;
   cost_per_deliverable?: number | null;
   net_loc: number;
 }
 
-export type RoiMetric = "commits" | "prs" | "hours" | "outcomes";
+export type RoiMetric = "commits" | "prs" | "hours" | "messages" | "outcomes";
 
 const ISO_RATE_CANDIDATES = [0.05, 0.2, 1, 5, 20, 100, 500, 2000];
 
@@ -96,6 +98,16 @@ function roiMetricConfig(metric: RoiMetric) {
       isoSuffix: "/h",
       xVal: (r: ScatterRow) => r.active_hours,
       rateVal: (r: ScatterRow) => r.cost_per_hour,
+    };
+  }
+  if (metric === "messages") {
+    return {
+      title: "Spend vs. messages",
+      xLabel: "Messages",
+      unit: "msg",
+      isoSuffix: "/msg",
+      xVal: (r: ScatterRow) => r.messages ?? 0,
+      rateVal: (r: ScatterRow) => r.cost_per_message ?? null,
     };
   }
   if (metric === "outcomes") {

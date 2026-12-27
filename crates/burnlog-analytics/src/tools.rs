@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
-use burnlog_core::IndexStore;
+use burnlog_core::{IndexStore, mcp_category};
 use serde::Serialize;
 
 use crate::rollups::{QueryFilter, SqlTurnFilter, TOOL_CALL_JOIN};
@@ -49,8 +49,13 @@ pub struct WasteSessionRow {
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolsReport {
     pub total_cost_usd: f64,
+    pub sleep_wait_usd: f64,
+    pub sleep_wait_share_pct: f64,
+    pub error_usd: f64,
+    pub error_share_pct: f64,
     pub ci_waste_usd: f64,
     pub ci_waste_share_pct: f64,
+    pub ci_calls: usize,
     pub ci_plus_build_usd: f64,
     pub ci_plus_build_share_pct: f64,
     pub categories: Vec<ToolCategoryRow>,
@@ -178,16 +183,31 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
         }
     }
 
+    let mut sleep_wait_usd = 0.0f64;
+    let mut error_usd = 0.0f64;
+    let mut ci_calls = 0usize;
     for tc in calls {
         let key = (tc.sk.clone(), tc.tid.clone());
         let (src, t_cost) = &turn_meta[&key];
         let denom = tc_counts[&key].max(1) as f64;
         let share = *t_cost / denom;
-        let acc = cats.entry(tc.category.clone()).or_default();
+        let eff_category = if tc.category == "mcp_tools" {
+            mcp_category(&tc.tool_name).unwrap_or_else(|| tc.category.clone())
+        } else {
+            tc.category.clone()
+        };
+        let acc = cats.entry(eff_category.clone()).or_default();
         acc.cost += share;
         acc.calls += 1;
         if tc.is_error {
             acc.errors += 1;
+            error_usd += share;
+        }
+        if tc.is_sleep_wait {
+            sleep_wait_usd += share;
+        }
+        if tc.is_ci_poll || tc.is_ci_log {
+            ci_calls += 1;
         }
         acc.dur_ms = acc.dur_ms.saturating_add(tc.dur_ms);
         acc.out_bytes = acc.out_bytes.saturating_add(tc.out_bytes);
@@ -210,7 +230,7 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
                 session_key: tc.sk,
                 source: src.clone(),
                 tool_name: tc.tool_name,
-                category: tc.category,
+                category: eff_category,
                 cost_usd: share,
                 duration_sec: tc.dur_ms as f64 / 1000.0,
                 output_kb: tc.out_bytes as f64 / 1000.0,
@@ -294,8 +314,13 @@ pub fn query_tools(store: &IndexStore, filter: &QueryFilter) -> Result<ToolsRepo
 
     Ok(ToolsReport {
         total_cost_usd: total_cost,
+        sleep_wait_usd,
+        sleep_wait_share_pct: sleep_wait_usd / denom_cost * 100.0,
+        error_usd,
+        error_share_pct: error_usd / denom_cost * 100.0,
         ci_waste_usd,
         ci_waste_share_pct: ci_waste_usd / denom_cost * 100.0,
+        ci_calls,
         ci_plus_build_usd: ci_waste_usd + build_usd,
         ci_plus_build_share_pct: (ci_waste_usd + build_usd) / denom_cost * 100.0,
         categories,
